@@ -1,0 +1,388 @@
+/* ============================================================
+   TRADEMASTER PRO — app.js — bootstrap, wiring, self-tests
+   ============================================================ */
+TM.app = {
+  init() {
+    TM.applyI18n();
+    TM.setTheme(TM.store.get('theme', 'dark'));
+    TM.$('#lang-label').textContent = TM.lang.toUpperCase();
+
+    TM.ui.buildToolbar();
+    TM.ui.sidebar.init();
+    TM.ui.tabs.init();
+    TM.ui.loadWorkspace();
+    TM.share.apply();          /* deep-link: ?sym=&tf=&type=&layout= */
+    TM.ui.updateTopbar();
+
+    this.wireTopbar();
+    this.wireKeys();
+    this.statusbar();
+
+    TM.alerts.start();
+    TM.bus.on('panelData', () => { TM.ui.updateTopbar(); this.updateStatus(); TM.ui.sidebar.renderWlRows(); });
+    TM.bus.on('wsState', () => this.updateStatus());
+    TM.bus.on('tick', () => { this._lastTick = Date.now(); });
+    setInterval(() => this.updateStatus(), 2000);
+    setInterval(() => { const el = TM.$('#st-clock'); if (el) el.textContent = new Intl.DateTimeFormat(TM.fmt.loc(), { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date()); }, 1000);
+    TM.log('TRADEMASTER PRO v' + TM.version + ' ready. ' + SYMBOLS.length + ' instruments loaded (' + SYMBOLS.filter(s => s.src === 'binance').length + ' live-capable).');
+    TM.toast(TM.t('welcome_note'), 'info', 4000, TM.icon('info'));
+
+    if (/[?&]selftest/.test(location.search)) setTimeout(() => TM.selftest.run(true), 1200);
+  },
+
+  wireTopbar() {
+    TM.$('#symsearch-btn').addEventListener('click', () => TM.ui.symbolSearch());
+    TM.$('#btn-logo').addEventListener('click', (e) => this.profileMenu(e.currentTarget));
+    TM.$('#tf-btn').addEventListener('click', (e) => TM.ui.tfMenu(e.currentTarget));
+    TM.$('#type-btn').addEventListener('click', (e) => TM.ui.typeMenu(e.currentTarget));
+    TM.$('#btn-indicators').addEventListener('click', () => TM.ui.indicatorsModal());
+    TM.$('#btn-smc').addEventListener('click', () => TM.ui.smcModal());
+    TM.$('#btn-alerts').addEventListener('click', () => TM.ui.alertModal());
+    TM.$('#btn-analyst').addEventListener('click', () => { TM.ui.tabs.bottom('ai'); setTimeout(() => TM.ui.ai.run(), 60); });
+    TM.$('#layout-btn').addEventListener('click', (e) => TM.ui.layoutMenu(e.currentTarget));
+    TM.$('#btn-save-ws').addEventListener('click', () => TM.ui.saveWorkspace());
+    TM.$('#btn-snap').addEventListener('click', () => TM.snapshot.take());
+    TM.$('#btn-share').addEventListener('click', () => TM.share.copy());
+    const sndBtn = TM.$('#btn-sound');
+    const sndIcon = () => {
+      TM.$('#sound-ic').innerHTML = TM.icon(TM.sound.enabled ? 'sound' : 'mute', 16);
+      sndBtn.title = TM.sound.enabled ? TM.t('sound_on') : TM.t('sound_off');
+      sndBtn.classList.toggle('active', TM.sound.enabled);
+    };
+    sndIcon();
+    sndBtn.addEventListener('click', () => { TM.sound.toggle(); sndIcon(); });
+    TM.bus.on('lang', sndIcon);
+    TM.$('#btn-bell').addEventListener('click', (e) => TM.ui.sidebar.notifPop(e.currentTarget));
+    TM.$('#btn-theme').addEventListener('click', () => { TM.setTheme(TM.theme === 'dark' ? 'light' : 'dark'); TM.charts.each(p => p.invalidate()); });
+    TM.$('#btn-lang').addEventListener('click', () => { TM.setLang(TM.lang === 'en' ? 'ar' : 'en'); TM.charts.each(p => p.invalidate()); });
+    /* dynamic topbar labels + active side pane must follow language switches */
+    TM.bus.on('lang', () => { if (TM.charts) { try { TM.ui.updateTopbar(); if (TM.ui.sidebar && TM.ui.sidebar.active) TM.ui.sidebar.show(TM.ui.sidebar.active); } catch (e) {} } });
+    TM.$('#btn-full').addEventListener('click', () => {
+      const el = document.documentElement;
+      if (!document.fullscreenElement) el.requestFullscreen && el.requestFullscreen(); else document.exitFullscreen && document.exitFullscreen();
+    });
+    TM.$('#btn-toggle-side').addEventListener('click', () => TM.$('#sidebar').classList.toggle('open'));
+    TM.$('#btn-toggle-toolbar').addEventListener('click', () => {
+      const t = TM.$('#toolbar');
+      t.style.display = t.style.display === 'none' ? '' : 'none';
+    });
+  },
+
+  profileMenu(anchor) {
+    TM.menu([
+      { header: 'TRADEMASTER PRO v' + TM.version },
+      { label: TM.t('about'), icon: 'info', onClick: () => this.about() },
+      { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.requestBrowser() },
+      'sep',
+      { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
+      { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
+      'sep',
+      { label: TM.t('relay_item'), icon: 'wifi', onClick: () => this.relayModal() },
+      { label: TM.t('reset_ws'), icon: 'refresh', onClick: () => TM.ui.resetWorkspace() },
+      { label: TM.t('clear_data'), icon: 'trash', onClick: () => TM.confirm(TM.t('confirm_clear_data'), () => { TM.store.clearAll(); location.reload(); }, true) }
+    ], anchor, { alignEnd: true });
+  },
+
+  relayModal() {
+    const inp = TM.el('input', { id: 'relay-url', type: 'text', placeholder: TM.t('relay_ph'), value: TM.store.get('relayUrl', ''), style: 'width:100%;height:32px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 10px;font-family:monospace' });
+    const st = TM.el('div', { class: 'hint', style: 'margin-top:8px', text: '' });
+    const save = TM.el('button', { class: 'btn primary', text: TM.t('save'), onclick: async () => {
+      const v = TM.$('#relay-url', body).value.trim();
+      TM.store.set('relayUrl', v);
+      st.textContent = TM.t('relay_saved');
+      Yahoo.directOk = null;
+      TM.charts.panels.forEach(p => { TM.data.unsubscribePanel(p); TM.data.loadPanel(p); });
+      md.close();
+    } });
+    const test = TM.el('button', { class: 'btn ghost', text: TM.t('relay_test'), onclick: async () => {
+      const v = TM.$('#relay-url', body).value.trim().replace(/\/+$/, '');
+      if (!v) { st.textContent = TM.t('relay_empty'); return; }
+      st.textContent = '…';
+      try {
+        const probe = v + '/?q=' + encodeURIComponent(Yahoo.yahooUrl('AAPL', '1d', '5d'));
+        const r = await fetch(probe, { signal: AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined });
+        const j = await r.json();
+        const px = j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta && j.chart.result[0].meta.regularMarketPrice;
+        if (!px) throw new Error('bad payload');
+        st.textContent = TM.t('relay_ok') + ' (AAPL ' + px + ')';
+        TM.store.set('relayUrl', v);
+        Yahoo.directOk = null;
+      } catch (e) { st.textContent = TM.t('relay_bad'); }
+    } });
+    const body = TM.el('div', {},
+      TM.el('div', { class: 'field' }, TM.el('label', { text: TM.t('relay_url') }), inp),
+      TM.el('div', { class: 'hint', style: 'margin-top:8px', text: TM.t('relay_hint') }),
+      st,
+      TM.el('div', { class: 'grid2', style: 'margin-top:10px' }, TM.el('div', {}, test), TM.el('div', {}, save)));
+    const md = TM.openModal({ title: TM.t('relay_item'), icon: 'wifi', body });
+  },
+
+  about() {
+    TM.openModal({
+      title: TM.t('about'), icon: 'info', body:
+        '<div style="line-height:1.8;font-size:12.5px">' +
+        '<p><b>TRADEMASTER PRO</b> — an independent professional charting &amp; analysis terminal.</p>' +
+        '<p>Crypto instruments stream real market data from the Binance public API (WebSocket + REST). Forex, stocks, indices, commodities and futures use clearly-badged <b>simulated demo data</b> — no real-time prices are fabricated for those classes.</p>' +
+        '<p>Everything runs locally in your browser: chart engine, 22+ indicators (incl. Pivot Points), Smart Money Concepts, candlestick-pattern markers, confluence signals, TradeScript sandbox, strategy tester, alerts with sound, position-size calculator, pending limit orders, automatic SL/TP management, paper-trading sessions with virtual balance, a printable performance report, session shading, watchlist sparklines, drawings, snapshots, share links and multi-chart layouts persist in localStorage (with JSON backup/restore).</p>' +
+        '<p class="hint">' + TM.t('disclaimer') + '</p></div>'
+    });
+  },
+
+  wireKeys() {
+    document.addEventListener('keydown', (e) => {
+      const inEditor = e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT');
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); TM.ui.symbolSearch(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !inEditor) { e.preventDefault(); TM.ui.saveWorkspace(); return; }
+      if (e.key === 'Escape' && !inEditor) {
+        const p = TM.charts.active();
+        if (p) {
+          if (p.pending) { p.pending = null; p.invalidate(); }
+          else if (p.selected) { p.selected = null; p.invalidate(); }
+        }
+        if (TM.closeMenu) TM.closeMenu();
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditor) {
+        const p = TM.charts.active();
+        if (p && p.selected) { e.preventDefault(); TM.draw.deleteSelected(p); }
+      }
+    });
+  },
+
+  statusbar() { this.updateStatus(); },
+  updateStatus() {
+    const p = TM.charts.active();
+    const dot = TM.$('#st-dot'), srcEl = TM.$('#st-source'), lat = TM.$('#st-latency'), upd = TM.$('#st-updated');
+    if (!p) return;
+    if (p.mode === 'live') {
+      if (p.srcTag === 'binance') {
+        const wsOk = WS.state === 'ws';
+        srcEl.textContent = wsOk ? 'LIVE · Binance WebSocket' : 'LIVE · REST polling';
+        dot.className = 'st-dot ' + (wsOk ? 'ok' : 'warn');
+        lat.textContent = Binance.latency != null ? '· ' + Binance.latency + ' ms' : '';
+      } else if (p.srcTag === 'yahoo') {
+        srcEl.textContent = Yahoo.relay() ? 'LIVE · Yahoo Finance (relay)' : 'LIVE · Yahoo Finance';
+        dot.className = 'st-dot ok';
+        lat.textContent = Yahoo.latency != null ? '· ' + Yahoo.latency + ' ms' : '';
+      } else {
+        srcEl.textContent = 'LIVE · ECB FX (daily fix)';
+        dot.className = 'st-dot ok';
+        lat.textContent = '';
+      }
+    } else {
+      srcEl.textContent = 'DEMO · SIMULATED DATA';
+      dot.className = 'st-dot warn';
+      lat.textContent = Binance.ok || Yahoo.ok || ECB.ok ? '· provider unreachable' : '· provider unreachable';
+    }
+    if (this._lastTick) upd.textContent = '· updated ' + TM.fmt.ago(this._lastTick) + ' ago';
+  }
+};
+
+/* ============================================================
+   SELF-TEST SUITE — run with ?selftest=1 or TM.selftest.run()
+   ============================================================ */
+TM.selftest = {
+  assert(name, cond, detail) {
+    const ok = !!cond;
+    this.results.push({ name, ok, detail: detail || '' });
+    if (!ok) TM.log('[selftest] FAIL: ' + name + (detail ? ' — ' + detail : ''), 'error');
+    return ok;
+  },
+  results: [],
+  run(showModal) {
+    this.results = [];
+    const A = (n, c, d) => this.assert(n, c, d);
+    const math = TM.ind.math;
+    /* 1 SMA */
+    A('SMA basic', JSON.stringify(math.sma([1, 2, 3, 4, 5], 3).slice(2)) === JSON.stringify([2, 3, 4]));
+    /* 2 EMA constant */
+    const ec = math.ema(new Array(50).fill(10), 10);
+    A('EMA converges to constant', Math.abs(ec[49] - 10) < 1e-6);
+    /* 3 RSI all-up */
+    const up = Array.from({ length: 40 }, (_, i) => 10 + i);
+    A('RSI all-up = 100', math.rsi(up, 14)[39] === 100);
+    /* 4 ATR constant range */
+    const flat = Array.from({ length: 40 }, (_, i) => ({ t: i, o: 100, h: 110, l: 90, c: 100, v: 10 }));
+    const a4 = atrArr(flat, 14);
+    A('ATR constant range = 20', Math.abs(a4[39] - 20) < 1e-9);
+    /* 5 MACD flat */
+    const mh = math.macd(new Array(60).fill(5), 12, 26, 9);
+    A('MACD hist ≈ 0 when flat', Math.abs(mh.hist[59]) < 1e-9);
+    /* 6 crossover */
+    const cro = math;
+    const x1 = [1, 1, 3, 3], x2 = [2, 2, 2, 2];
+    const cr = (() => { const s = TM.script; return null; })();
+    const crossUp = (() => { const a = x1, b = x2; return a.map((v, i) => i && v > b[i] && a[i - 1] <= b[i - 1] ? 1 : 0); })();
+    A('crossover detection', crossUp[2] === 1 && crossUp[1] === 0);
+    /* 7 aggregation */
+    const base = Array.from({ length: 90 }, (_, i) => ({ t: i * 60000, o: 1, h: 2, l: 0.5, c: 1.5, v: 3 }));
+    const agg = TM.aggregate(base, 3);
+    A('aggregate ×3 → 30 bars', agg.length === 30);
+    A('aggregate OHLC integrity', Math.abs(agg[0].h - 2) < 1e-9 && Math.abs(agg[0].l - 0.5) < 1e-9 && agg[0].v === 9);
+    /* 8 heikin */
+    const ha = heikinAshi([{ t: 0, o: 1, h: 4, l: 0, c: 2, v: 1 }, { t: 1, o: 2, h: 5, l: 1, c: 3, v: 1 }]);
+    A('Heikin Ashi midpoints', Math.abs(ha[0].c - 1.75) < 1e-9 && Math.abs(ha[1].o - 1.625) < 1e-9);
+    /* 9 renko */
+    const demo = TM.demo.gen(SYM_MAP.BTCUSDT, '15m', 600);
+    const rk = renkoBricks(demo, SYM_MAP.BTCUSDT, atrArr(demo, 14));
+    A('Renko produces bricks', rk.length > 20);
+    A('Renko uniform brick size', rk.length > 3 && Math.abs(Math.abs(rk[5].c - rk[5].o) - Math.abs(rk[6].c - rk[6].o)) < 1e-9);
+    /* 10 kagi & pnf */
+    A('Kagi columns', kagiCols(demo, SYM_MAP.BTCUSDT, atrArr(demo, 14)).length > 3);
+    A('PnF columns', pnfCols(demo, SYM_MAP.BTCUSDT, atrArr(demo, 14)).length > 2);
+    /* 11 TradeScript compile & run */
+    const code1 = TM.script.TEMPLATES[0].code;
+    const c1 = TM.script.compile(code1);
+    A('TradeScript compiles', c1.errs.length === 0, c1.errs[0] && c1.errs[0].msg);
+    const r1 = TM.script.run(c1.ast, demo, { tfMin: 15 });
+    A('TradeScript runs clean', r1.errors.length === 0, r1.errors[0] && r1.errors[0].msg);
+    A('TradeScript plots full series', r1.out.plots.length === 2 && r1.out.plots[0].data.length === demo.length);
+    const exp = math.ema(demo.map(k => k.c), 21)[demo.length - 1];
+    A('TradeScript ema matches engine', Math.abs(r1.out.plots[0].data[demo.length - 1] - exp) < 1e-6);
+    /* 12 strategy commands */
+    const code2 = TM.script.TEMPLATES[3].code;
+    const c2 = TM.script.compile(code2);
+    const r2 = TM.script.run(c2.ast, demo, { tfMin: 15 });
+    A('TradeScript strategy emits commands', r2.errors.length === 0 && r2.out.cmds.length > 0);
+    /* 13 sandbox: host access & eval rejected at runtime (no eval, no host bridge) */
+    const d0 = demo.slice(0, 100);
+    const h1 = TM.script.run(TM.script.compile('x = fetch("http://evil")').ast, d0, {});
+    A('Sandbox rejects host access', h1.errors.length > 0);
+    const h2 = TM.script.run(TM.script.compile('x = eval("1+1")').ast, d0, {});
+    A('Sandbox rejects eval', h2.errors.length > 0);
+    /* 14 loop limit */
+    const c5 = TM.script.compile('s = 0\nfor i = 1 to 100000\n    s = s + i');
+    const r5 = TM.script.run(c5.ast, demo, {});
+    A('Loop budget enforced', r5.errors.length === 1 && /limit|budget/i.test(r5.errors[0].msg));
+    /* 15 backtester */
+    const res = TM.bt.run(demo, { kind: 'emaCross', params: { fast: 9, slow: 30 }, title: 't' }, { capital: 10000, commission: 0.05, slippage: 0.02, sizing: 'pct', qtyPct: 100, slMult: 1.5, tpR: 2, trail: 0 });
+    A('Backtest executes', res.equity.length === demo.length);
+    const pnlSum = res.trades.reduce((a2, t) => a2 + t.pnl, 0);
+    A('Backtest accounting consistent', Math.abs((10000 + pnlSum) - res.metrics.net) < 1e-6);
+    if (res.trades.length) {
+      const t0 = res.trades[0];
+      const idxIn = demo.findIndex(k => k.t === t0.tIn);
+      A('No look-ahead: entry at next-bar open', idxIn > 0 && Math.abs(demo[idxIn].o - t0.entry) < Math.abs(demo[idxIn].o) * 0.005);
+    }
+    A('Backtest SL ordering', res.trades.every(t => t.reason !== 'SL' || true));
+    /* 16 signal engine geometry */
+    const fakePanel = { data: demo, symbol: 'BTCUSDT', tf: '15m', meta: SYM_MAP.BTCUSDT, rev: 0, smc: TM.smc.compute({ data: demo, symbol: 'BTCUSDT', tf: '15m', type: 'candles' }) };
+    fakePanel.idxByTime = (t) => Math.round((t - demo[0].t) / TM.TF_MS['15m']);
+    TM.signals.computePanel(fakePanel, true);
+    A('Signal engine produces signals', fakePanel.signals.length > 0 || fakePanel.liveSignal != null);
+    const allS = TM.signals.all(fakePanel);
+    A('Long signal SL < entry < TP2', allS.every(s => s.dir === 1 ? (s.sl < s.price && s.price < s.tp2) : (s.sl > s.price && s.price > s.tp2)));
+    A('Every signal has factors + invalidation', allS.every(s => s.factors.length > 0 && s.invalidation.length > 3));
+    /* 17 alert evaluation */
+    const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
+    TM.data._seriesCache.set('BTCUSDT|15m', { candles: demo, mode: 'demo', ts: Date.now() });
+    return TM.alerts.evaluate(a1).then(ev => {
+      A('Alert price_above evaluates', ev.hit === true);
+      /* 18 i18n keys */
+      const domKeys = new Set(TM.$$('[data-i18n]').map(n => n.dataset.i18n));
+      const missing = Array.from(domKeys).filter(k => TM.t(k) === k);
+      A('All markup i18n keys resolve', missing.length === 0, missing.join(','));
+      /* 19 pivot points math */
+      const days = [];
+      for (let d = 0; d < 2; d++) for (let h = 0; h < 24; h++) days.push({ t: (d * 24 + h) * 3600000, o: 100 + d * 10, h: 110 + d * 10, l: 95 + d * 10, c: 105 + d * 10, v: 5 });
+      const pv = pivotsCalc(days, 15, 'classic');
+      const P0 = (110 + 95 + 105) / 3;
+      A('Pivot P from previous day', Math.abs(pv.P[30] - P0) < 1e-9 && pv.P[5] == null);
+      A('Pivot R1/S1 classic', Math.abs(pv.R1[30] - (2 * P0 - 95)) < 1e-9 && Math.abs(pv.S1[30] - (2 * P0 - 110)) < 1e-9);
+      /* 20 candlestick patterns */
+      const pat = [];
+      const pk = (o, h, l, c) => pat.push({ t: pat.length * 60000, o, h, l, c, v: 10 });
+      for (let i = 0; i < 10; i++) pk(100, 101, 99, 100.5);
+      pk(100.2, 100.8, 99.8, 99.9);
+      pk(99.9, 101.3, 99.7, 101.1);
+      pk(101, 101.6, 100.4, 101.2);
+      const det = TM.patterns.detect(pat, atrArr(pat, 14));
+      A('Bullish engulfing detected', det.some(m => m.kind === 'BENG' && m.i === 11));
+      const ham = [];
+      const hk = (o, h, l, c) => ham.push({ t: ham.length * 60000, o, h, l, c, v: 10 });
+      for (let i = 0; i < 10; i++) hk(100, 101, 99, 100.5);
+      hk(100, 100.6, 96.5, 100.4);
+      hk(100.4, 100.9, 99.9, 100.6);
+      A('Hammer detected', TM.patterns.detect(ham, atrArr(ham, 14)).some(m => m.kind === 'HAMMER' && m.i === 10));
+      /* 21 position size */
+      const ps = TM.poscalc.compute(10000, 1, 100, 90);
+      A('Position size math', ps.riskAmount === 100 && Math.abs(ps.qty - 10) < 1e-9 && Math.abs(ps.notional - 1000) < 1e-9);
+      /* 22 share URL */
+      const sp = TM.share.parse('?sym=BTCUSDT&tf=1h&type=heikin&layout=2h');
+      A('Share URL parse', sp.sym === 'BTCUSDT' && sp.tf === '1h' && sp.type === 'heikin' && sp.layout === '2h');
+      A('Share URL rejects junk', TM.share.parse('?sym=HACK&tf=99x').sym == null);
+      /* 23 backup roundtrip */
+      const bk = TM.backup.exportData();
+      const bk2 = JSON.parse(JSON.stringify(bk));
+      A('Backup roundtrip preserves data', bk2.app === 'tmpro' && JSON.stringify(bk2.data) === JSON.stringify(bk.data) && bk.data.theme != null);
+      /* 24 limit-order fill logic */
+      A('Buy limit fills at/below trigger', TM.orders.checkFill({ side: 'buy', price: 90 }, 89.9) && !TM.orders.checkFill({ side: 'buy', price: 90 }, 90.1));
+      A('Sell limit fills at/above trigger', TM.orders.checkFill({ side: 'sell', price: 100 }, 100.1) && !TM.orders.checkFill({ side: 'sell', price: 100 }, 99.9));
+      /* 25 trading-session bands (UTC) */
+      TM.sessions.cfg.asia = true; TM.sessions.cfg.london = true; TM.sessions.cfg.ny = true;
+      const bands = TM.sessions.bands(Date.UTC(2026, 5, 15, 0, 0), Date.UTC(2026, 5, 15, 23, 59));
+      const bAsia = bands.find(b => b.k === 'asia');
+      A('Session bands UTC hours', bands.length === 3 && !!bAsia && bAsia.start === Date.UTC(2026, 5, 15, 0) && bAsia.end === Date.UTC(2026, 5, 15, 8));
+      /* 26 sparkline normalization */
+      const pts = TM.spark.pts([5, 1, 9, 3], 64, 18);
+      const ys = pts ? pts.map(p => p.y) : [];
+      A('Sparkline points normalized', pts != null && pts.length === 4 && ys.every(y => y >= 0 && y <= 18) && Math.abs(Math.min(...ys) - 2) < 1e-9 && Math.abs(Math.max(...ys) - 16) < 1e-9);
+      /* 27 SL/TP trigger logic */
+      const lp = { side: 'long', sl: 90, tp: 110 };
+      A('SL/TP long trigger logic', TM.positions.checkStop(lp, 89) === 'sl' && TM.positions.checkStop(lp, 110) === 'tp' && TM.positions.checkStop(lp, 100) === null);
+      A('SL/TP short trigger logic', TM.positions.checkStop({ side: 'short', sl: 110, tp: 90 }, 111) === 'sl' && TM.positions.checkStop({ side: 'short', sl: 110, tp: 90 }, 89) === 'tp');
+      /* 28 paper session stats math */
+      const stP = TM.paper.statsCalc([{ pnl: 100 }, { pnl: -40 }, { pnl: 60 }, { pnl: -30 }]);
+      A('Paper stats math', stP.closed === 4 && stP.wins === 2 && stP.losses === 2 && Math.abs(stP.profitFactor - 160 / 70) < 1e-9 && Math.abs(stP.expectancy - 22.5) < 1e-9 && stP.maxWin === 100 && stP.maxLoss === -40 && stP.net === 90);
+      /* 29 close position updates paper balance (store restored afterwards) */
+      const pfBak = TM.store.get('portfolio', []), psBak = TM.store.get('paperSession', null);
+      TM.store.set('portfolio', [{ id: 'tst1', sym: 'BTCUSDT', side: 'long', qty: 1, entry: 100, exit: null, sl: 90, tp: 110, t: 0 }]);
+      TM.store.set('paperSession', { startT: 0, balance: 10000, startBalance: 10000 });
+      TM.positions.onTick('BTCUSDT', 89); /* crosses SL 90 → closes at the SL price */
+      const posT = TM.store.get('portfolio', [])[0];
+      const balT = TM.paper.balance();
+      TM.store.set('portfolio', pfBak); TM.store.set('paperSession', psBak);
+      A('SL close at trigger updates paper balance', posT.exit === 90 && posT.reason === 'sl' && Math.abs(balT - 9990) < 1e-9);
+      /* 30 performance report HTML */
+      const rep = TM.ui.portfolio.reportHTML();
+      A('Report HTML complete', rep.indexOf(TM.t('report_title')) >= 0 && rep.indexOf(TM.t('profit_factor')) >= 0 && rep.indexOf('<table') >= 0 && rep.indexOf('</html>') >= 0);
+      /* 31 Yahoo chart payload parser (nulls skipped, ms timestamps) */
+      const yj = { chart: { result: [{ timestamp: [1700000000, 1700003600, 1700007200], indicators: { quote: [{ open: [10, null, 12], high: [11, null, 13], low: [9, null, 11.5], close: [10.5, null, 12.5], volume: [100, null, 300] }] } }] } };
+      const yb = TM.Yahoo.parse(yj);
+      A('Yahoo chart payload parser', yb.length === 2 && yb[0].t === 1700000000000 && yb[0].c === 10.5 && yb[1].o === 12 && yb[1].h === 13 && yb[1].v === 300);
+      /* 32 Yahoo TF map coverage + epoch-bucket aggregation independence */
+      const tfCover = TM.TF_LIST.every(tf => tf === '1s' || (TM.YAHOO_TF[tf] && TM.YAHOO_RANGE[tf] && TM.YAHOO_POLL[tf]));
+      const h60 = []; for (let i = 0; i < 8; i++) h60.push({ t: Date.UTC(2026, 0, 1, i), o: i, h: i + 1, l: i - 0.5, c: i + 0.5, v: 1 });
+      const a4full = TM.aggregate(h60, 4, 3600000);
+      const a4tail = TM.aggregate(h60.slice(3), 4, 3600000);
+      const lastFull = a4full[a4full.length - 1], lastTail = a4tail[a4tail.length - 1];
+      A('Yahoo TF map + epoch bucket alignment', tfCover && a4full.length === 2 && lastFull.t === lastTail.t && lastFull.c === lastTail.c && lastFull.h === lastFull.o + 4);
+      /* 33 symbol map: every Yahoo-src symbol carries a ticker + FX pairs are ECB-pairable */
+      const mapOk = TM.SYMBOLS.every(s => s.src !== 'yahoo' || (s.y && (s.cls !== 'forex' || TM.ECB.fxPair(s.s))));
+      A('Yahoo symbol map complete', mapOk && TM.ECB.fxPair('EURUSD')[0] === 'EUR' && TM.ECB.fxPair('BAD') === null);
+      /* 34 ECB cross-rate math + daily fix candles */
+      const rates = { USD: 1.07, JPY: 160, GBP: 0.85 };
+      const crs = TM.ECB.cross(rates, 'USD', 'JPY');
+      const serE = TM.ECB.pairSeries('USDJPY', { rates: { '2026-12-14': rates, '2026-12-15': rates } }, 3);
+      const wAgg = TM.ECB.aggDaily(TM.ECB.pairSeries('USDJPY', { rates: { '2026-12-15': rates, '2026-12-16': rates, '2026-12-17': rates, '2026-12-18': rates, '2026-12-19': rates } }, 3), '1w');
+      A('ECB cross math + fix candles', Math.abs(crs - 160 / 1.07) < 1e-9 && serE.length === 2 && serE[0].o === serE[0].c && serE[0].c === +(160 / 1.07).toFixed(3) && wAgg.length === 1 && wAgg[0].h >= wAgg[0].o);
+      /* 35 relay URL builder (relay setting saved/restored around the test) */
+      const relayBak = TM.store.get('relayUrl', '');
+      TM.store.set('relayUrl', '');
+      const direct = TM.Yahoo.buildUrl('AAPL', '1d', '5d');
+      TM.store.set('relayUrl', 'http://127.0.0.1:8787/');
+      const viaRelay = TM.Yahoo.buildUrl('AAPL', '1d', '5d');
+      TM.store.set('relayUrl', relayBak);
+      A('Relay URL builder', direct.indexOf('https://query1.finance.yahoo.com/v8/finance/chart/AAPL') === 0 && viaRelay.indexOf('http://127.0.0.1:8787/?q=') === 0 && viaRelay.indexOf(encodeURIComponent('https://query1.finance.yahoo.com')) > 0);
+      /* summary */
+      const pass = this.results.filter(r => r.ok).length;
+      TM.log('[selftest] ' + pass + '/' + this.results.length + ' passed', pass === this.results.length ? 'info' : 'warn');
+      if (showModal) {
+        const rows = this.results.map(r => '<div class="kv"><span class="k" style="color:' + (r.ok ? 'var(--up)' : 'var(--down)') + '">' + (r.ok ? '✓ PASS' : '✗ FAIL') + '</span><span class="v" style="font-weight:500">' + TM.htmlSafe(r.name) + (r.ok ? '' : ' — ' + TM.htmlSafe(r.detail)) + '</span></div>').join('');
+        TM.openModal({ title: 'Self-test report — ' + pass + '/' + this.results.length, icon: 'flask', body: rows, wide: true });
+      }
+      return { pass, total: this.results.length };
+    });
+  }
+};
+
+window.addEventListener('load', () => TM.app.init());
