@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Rebuild single-file app from src/ (when complete)
+        run: |
+          if [ -f src/01-head.html ] && [ -f src/99-tail.html ]; then
+            bash build.sh
+          else
+            echo "src/ not uploaded yet — skipping build check"
+          fi
+      - name: Ensure committed trademaster-pro.html matches src/ (when tracked)
+        run: |
+          if [ -f trademaster-pro.html ] && git ls-files --error-unmatch trademaster-pro.html >/dev/null 2>&1 && [ -f src/01-head.html ]; then
+            git diff --exit-code -- trademaster-pro.html
+          else
+            echo "Sync check skipped (HTML and/or src/ not committed yet)"
+          fi

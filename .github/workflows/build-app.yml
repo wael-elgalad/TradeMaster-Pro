@@ -1,0 +1,50 @@
+name: Build single-file app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "build.sh"
+      - ".github/workflows/build-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check src/ modules are complete
+        id: src
+        run: |
+          if [ -f src/01-head.html ] && [ -f src/99-tail.html ] && [ "$(ls src | wc -l)" -ge 22 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::src/ modules incomplete — skipping build. Upload src/ (see DEPLOY.md) or trademaster-pro.html directly."
+          fi
+
+      - name: Build trademaster-pro.html from src/
+        if: steps.src.outputs.ok == 'true'
+        run: bash build.sh
+
+      - name: Commit rebuilt app (if changed)
+        if: steps.src.outputs.ok == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain -- trademaster-pro.html)" ]; then
+            git add trademaster-pro.html
+            git commit -m "build: regenerate trademaster-pro.html from src/ [skip ci]"
+            git push
+          else
+            echo "trademaster-pro.html unchanged"
+          fi
