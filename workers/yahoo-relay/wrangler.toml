@@ -1,0 +1,5 @@
+name = "yahoo-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Zero bindings, zero secrets — nothing else to configure.
