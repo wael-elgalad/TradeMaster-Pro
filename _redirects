@@ -1,0 +1,2 @@
+# Cloudflare Pages: serve the app at the site root
+/ /trademaster-pro.html 200
