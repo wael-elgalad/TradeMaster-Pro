@@ -112,6 +112,9 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
 .chart-panel.focused{outline:1px solid var(--accent);outline-offset:-1px;outline-radius:var(--rad-s)}
 .chart-panel canvas{position:absolute;inset:0;width:100%;height:100%}
 .cp-legend{position:absolute;top:6px;inset-inline-start:10px;z-index:5;pointer-events:none;max-width:calc(100% - 150px)}
+/* RTL: the legend anchors to the right, so it must clear the price axis
+   column (which stays physically on the right regardless of direction) */
+[dir="rtl"] .cp-legend{inset-inline-start:88px}
 .lg-main{font-weight:700;font-size:12.5px;letter-spacing:.2px;text-shadow:0 1px 3px rgba(0,0,0,.5)}
 .lg-main .lg-src{font-weight:600;font-size:9.5px;margin-inline-start:7px;padding:1px 5px;border-radius:4px;vertical-align:1px}
 .lg-row{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--text-dim);margin-top:2px;text-shadow:0 1px 3px rgba(0,0,0,.5);pointer-events:auto}
@@ -121,7 +124,9 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
 .lg-ind:hover .lg-x,.lg-ind:hover .lg-gear{display:inline}
 .lg-ind .lg-x:hover{color:var(--down)}
 .lg-ind .lg-gear:hover{color:var(--accent2)}
-.cp-corner{position:absolute;top:6px;inset-inline-end:74px;z-index:6;display:flex;gap:4px}
+/* physical `right` (not logical inline-end): the price axis is always drawn
+   on the canvas right side, so this button must sit next to it in RTL too */
+.cp-corner{position:absolute;top:6px;right:82px;z-index:6;display:flex;gap:4px}
 .cp-corner button{width:24px;height:24px;border-radius:5px;background:var(--panel2);border:1px solid var(--border);
   color:var(--text-dim);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
 .cp-corner button:hover{color:var(--text);border-color:var(--border2)}

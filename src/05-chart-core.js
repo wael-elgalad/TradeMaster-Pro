@@ -150,7 +150,17 @@ class ChartPanel {
   get meta() { return SYM_MAP[this.symbol] || SYMBOLS[0]; }
   get tfMin() { return TM.TF_MIN[this.tf]; }
   get tfMs() { return TM.TF_MS[this.tf]; }
-  get axW() { return (this.meta.digits > 3 ? 74 : 62); }
+  /* axis width adapts to the formatted last price so the live badge and the
+     grid labels never crowd or clip (62px floor ≈ short prices, 96px cap). */
+  get axW() {
+    let last = this.data.length ? this.data[this.data.length - 1].c : this.meta.base;
+    if (!isFinite(last)) last = this.meta.base;
+    const d = this.meta.digits;
+    const ip = Math.max(1, String(Math.floor(Math.abs(last))).length);
+    const commas = Math.max(0, Math.floor((ip - 1) / 3));
+    const chars = ip + commas + 1 + d; /* integer part + thousands separators + dot + decimals */
+    return Math.round(TM.clamp(20 + chars * 6.3, 62, 96));
+  }
   get axB() { return 26; }
 
   /* ---------- lifecycle ---------- */
