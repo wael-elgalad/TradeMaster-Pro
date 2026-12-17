@@ -6976,6 +6976,16 @@ TM.selftest = {
       const a4tail = TM.aggregate(h60.slice(3), 4, 3600000);
       const lastFull = a4full[a4full.length - 1], lastTail = a4tail[a4tail.length - 1];
       A('Yahoo TF map + epoch bucket alignment', tfCover && a4full.length === 2 && lastFull.t === lastTail.t && lastFull.c === lastTail.c && lastFull.h === lastFull.o + 4);
+      /* 32b TF bucket math: factor×base must equal the tf exactly, Binance covers every TF,
+         and 3m (1m base on Yahoo) respects the 7d limit of the 1m interval */
+      const bucketOk = Object.keys(TM.YAHOO_AGG).concat(Object.keys(TM.BINANCE_AGG)).every(tf => {
+        const ag = TM.YAHOO_AGG[tf] || TM.BINANCE_AGG[tf];
+        return ag[0] * ag[1] === TM.TF_MS[tf];
+      });
+      const binCover = TM.TF_LIST.every(tf => !!TM.BINANCE_TF[tf]);
+      const m1 = []; for (let i = 0; i < 6; i++) m1.push({ t: Date.UTC(2026, 0, 1, 0, i), o: i, h: i + 1, l: i - 0.5, c: i + 0.5, v: 1 });
+      const a3 = TM.aggregate(m1, 3, 60000);
+      A('TF bucket math + Binance coverage', bucketOk && binCover && a3.length === 2 && a3[0].t === m1[0].t && a3[1].t === m1[3].t && a3[1].h === 6 && TM.YAHOO_RANGE['3m'] === '7d');
       /* 33 symbol map: every Yahoo-src symbol carries a ticker + FX pairs are ECB-pairable */
       const mapOk = TM.SYMBOLS.every(s => s.src !== 'yahoo' || (s.y && (s.cls !== 'forex' || TM.ECB.fxPair(s.s))));
       A('Yahoo symbol map complete', mapOk && TM.ECB.fxPair('EURUSD')[0] === 'EUR' && TM.ECB.fxPair('BAD') === null);
