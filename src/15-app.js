@@ -272,6 +272,42 @@ TM.selftest = {
     const allS = TM.signals.all(fakePanel);
     A('Long signal SL < entry < TP2', allS.every(s => s.dir === 1 ? (s.sl < s.price && s.price < s.tp2) : (s.sl > s.price && s.price > s.tp2)));
     A('Every signal has factors + invalidation', allS.every(s => s.factors.length > 0 && s.invalidation.length > 3));
+    /* 16b signals must not change when later candles arrive (seeded random walk) */
+    let seed = 7919, px = 100;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const walk = [];
+    for (let i = 0; i < 600; i++) {
+      const o = px, cl = o * (1 + (rnd() - 0.5) * 0.012);
+      walk.push({ t: 1700000100000 + i * 900000, o, c: cl, h: Math.max(o, cl) * (1 + rnd() * 0.003), l: Math.min(o, cl) * (1 - rnd() * 0.003), v: 100 + rnd() * 200 });
+      px = cl;
+    }
+    const causal = (data) => {
+      const P = { data, symbol: 'BTCUSDT', tf: '15m', type: 'candles', meta: SYM_MAP.BTCUSDT, rev: 0, signals: [], idxByTime: (t) => data.findIndex(k => k.t === t) };
+      P.smc = TM.smc.compute(P); TM.signals.computePanel(P, true); return P;
+    };
+    const whole = causal(walk);
+    const changed = [300, 420, 540].filter(n => {
+      const cut = causal(walk.slice(0, n));
+      const sig = (list) => JSON.stringify(list.filter(z => z.i < n - 1).map(z => [z.i, z.dir, z.score]));
+      return sig(cut.signals) !== sig(whole.signals);
+    });
+    A('Signals do not repaint', whole.signals.length > 0 && changed.length === 0, 'cut at ' + changed.join(','));
+    /* 16c stop loss is honored on the entry bar */
+    const eb = [0, 1, 2, 3].map(i => ({ t: i * 60000, o: 100, h: 101, l: i === 1 ? 50 : 99, c: 100, v: 1 }));
+    const ebr = TM.bt.run(eb, { kind: 'script', cmds: [{ i: 0, action: 'entry', id: 'L', dir: 'long', sl: 90, tp: 200 }] }, {});
+    A('Backtest honors SL on entry bar', ebr.trades.length === 1 && ebr.trades[0].reason === 'SL' && ebr.trades[0].exit === 90);
+    /* 16d script titles cannot inject HTML into the chart legend */
+    {
+      const P = TM.charts && TM.charts.active();
+      if (P && P.data.length) {
+        const id = 'selftest-xss', bad = '<i class="xss-probe"></i>';
+        P.indicators.push({ id, type: 'script', pane: 'main', visible: true, inputs: {}, colors: [], title: bad });
+        P._indCache.set(id, { lines: [{ title: bad, color: 'red">' + bad, data: P.data.map(k => k.c) }] });
+        P._legend();
+        A('Legend escapes script titles and colors', P.lgRows.querySelector('.xss-probe') === null);
+        P.indicators.pop(); P._indCache.delete(id); P._legend();
+      }
+    }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
     TM.data._seriesCache.set('BTCUSDT|15m', { candles: demo, mode: 'demo', ts: Date.now() });

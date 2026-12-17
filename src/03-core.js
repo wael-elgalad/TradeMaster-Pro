@@ -353,7 +353,9 @@ TM.icon = (name, size) => {
   return '<svg class="ic" style="width:' + s + 'px;height:' + s + 'px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (IC[name] || IC.info) + '</svg>';
 };
 
-TM.htmlSafe = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+TM.htmlSafe = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+/* colors end up inside style="" — allow plain CSS color syntax only */
+TM.cssColor = (c, fallback) => /^[#a-zA-Z0-9(),.%\s-]{1,40}$/.test(String(c)) ? String(c) : fallback;
 
 /* ---------------- toast ---------------- */
 TM.toast = (msg, type, ms, title) => {

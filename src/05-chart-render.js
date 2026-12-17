@@ -509,10 +509,10 @@ Object.assign(ChartPanel.prototype, {
       res.lines.forEach((ln, li) => {
         let v = ln.data[at - (ln.offset || 0)];
         if (v == null) v = ln.data[at];
-        vals += '<span style="color:' + (ln.color || pal.accent) + '">' + (res.lines.length > 1 || ln.title ? (ln.title || def.name) + ' ' : '') + (v != null && isFinite(v) ? TM.fmt.num(v, Math.min(4, Math.max(2, dec))) : '—') + '</span>';
+        vals += '<span style="color:' + TM.cssColor(ln.color, pal.accent) + '">' + (res.lines.length > 1 || ln.title ? TM.htmlSafe(ln.title || def.name) + ' ' : '') + (v != null && isFinite(v) ? TM.fmt.num(v, Math.min(4, Math.max(2, dec))) : '—') + '</span>';
       });
       if (res.hist) { const v = res.hist[at]; vals += '<span style="color:' + pal.dim + '">hist ' + (v != null ? TM.fmt.num(v, 2) : '—') + '</span>'; }
-      rows += '<span class="lg-ind" data-ind="' + ind.id + '"><b style="color:' + (res.lines[0] ? res.lines[0].color : pal.accent) + '">' + (ind.title || def.name) + '</b> ' + vals +
+      rows += '<span class="lg-ind" data-ind="' + TM.htmlSafe(ind.id) + '"><b style="color:' + TM.cssColor(res.lines[0] && res.lines[0].color, pal.accent) + '">' + TM.htmlSafe(ind.title || def.name) + '</b> ' + vals +
         '<span class="lg-gear" data-act="gear">' + TM.icon('gear', 10) + '</span><span class="lg-x" data-act="del">' + TM.icon('x', 10) + '</span></span>';
     }
     this.lgRows.innerHTML = rows;

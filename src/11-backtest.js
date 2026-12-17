@@ -133,7 +133,17 @@ TM.bt = {
     for (let i = 0; i < N; i++) {
       const bar = candles[i];
       bar._i = i;
-      if (pos && pos.ibar !== i) {
+      /* commands from the PREVIOUS bar fill here (no look-ahead) */
+      const todo = byBar.get(i - 1) || [];
+      for (const cm of todo) {
+        if (cm.action === 'close') { if (pos && (cm.id === 'any' || cm.id === pos.id)) closePos(bar, bar.o * (1 - pos.side * slipF), 'signal'); }
+        else if (cm.action === 'entry') {
+          if (pos && pos.id !== cm.id) closePos(bar, bar.o * (1 - pos.side * slipF), 'reverse');
+          if (!pos) openPos(bar, cm);
+        }
+      }
+      /* then intrabar exits, INCLUDING the bar the position was opened on */
+      if (pos) {
         /* 1) stop loss (conservative: SL checked first) */
         if (pos.sl != null) {
           if (pos.side === 1 && bar.l <= pos.sl) closePos(bar, Math.min(pos.sl, bar.o), 'SL');
@@ -157,15 +167,6 @@ TM.bt = {
           const ts = pos.side === 1 ? pos.trailPeak * (1 - opts.trail / 100) : pos.trailPeak * (1 + opts.trail / 100);
           if (pos.side === 1 && ts > (pos.sl == null ? -Infinity : pos.sl)) pos.sl = ts;
           if (pos.side === -1 && (pos.sl == null || ts < pos.sl)) pos.sl = ts;
-        }
-      }
-      /* commands from the PREVIOUS bar fill here (no look-ahead) */
-      const todo = byBar.get(i - 1) || [];
-      for (const cm of todo) {
-        if (cm.action === 'close') { if (pos && (cm.id === 'any' || cm.id === pos.id)) closePos(bar, bar.o * (1 - pos.side * slipF), 'signal'); }
-        else if (cm.action === 'entry') {
-          if (pos && pos.id !== cm.id) closePos(bar, bar.o * (1 - pos.side * slipF), 'reverse');
-          if (!pos) openPos(bar, cm);
         }
       }
       const unreal = pos ? (bar.c - pos.entry) * pos.qty * pos.side : 0;
