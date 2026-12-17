@@ -600,7 +600,11 @@ TM.data = {
       const fx = yh.filter(s => SYM_MAP[s].cls === 'forex');
       const rest = yh.filter(s => SYM_MAP[s].cls !== 'forex');
       if (fx.length) {
-        try { await ECB.latest(); } catch (e) { /* demo fallback below */ }
+        try {
+          await ECB.latest();
+          /* load the fix history once (background) so pct is real vs yesterday's fix, then re-emit */
+          if (!ECB._hist) ECB.hist(50).then(() => { fx.forEach(s => this.ecbTicker(s)); TM.bus.emit('tickers'); }).catch(() => {});
+        } catch (e) { /* demo fallback below */ }
         fx.forEach(s => this.ecbTicker(s));
       }
       /* stocks / indices / commodities / futures: staggered Yahoo quotes */

@@ -166,6 +166,20 @@ Object.assign(TM.ui, {
     const input = TM.el('input', { class: 'side-search', placeholder: TM.t('select_sym_hint'), style: 'margin-bottom:10px' });
     const chips = TM.el('div', { class: 'chip-row' });
     const list = TM.el('div', { style: 'max-height:340px;overflow:auto' });
+    /* fetch real quotes for the displayed rows (Binance batch / one ECB request for all FX / Yahoo for the rest).
+       Pending symbols accumulate and one scheduled pass covers them — re-renders never starve the fetch. */
+    let pickTkTimer = null;
+    const pickPending = new Set();
+    const fetchQuotes = (syms) => {
+      syms.forEach(s => pickPending.add(s));
+      if (pickTkTimer) return;
+      pickTkTimer = setTimeout(() => {
+        pickTkTimer = null;
+        const need = [...pickPending].filter(s => { const t = TM.tickers[s]; return !(t && Date.now() - t.ts < 60000); });
+        pickPending.clear();
+        if (need.length) TM.data.refreshWatchTickers(need);
+      }, 300);
+    };
     const buildChips = () => {
       chips.innerHTML = '';
       [['all', 'all_markets']].concat(Object.entries(TM.CLASS_LABEL)).forEach(([k, lbl]) => {
@@ -197,6 +211,7 @@ Object.assign(TM.ui, {
         });
         list.appendChild(row);
       });
+      if (rows.length) fetchQuotes(rows.slice(0, 60).map(s => s.s));
       if (!rows.length) list.appendChild(TM.el('div', { class: 'empty-note', text: TM.t('no_sym') }));
     };
     input.addEventListener('input', () => { query = input.value; buildList(); });
@@ -208,7 +223,10 @@ Object.assign(TM.ui, {
       else if (e.key === 'Enter' && rows[selIdx]) rows[selIdx].click();
     });
     buildChips(); buildList();
-    const md = TM.openModal({ title: TM.t('symbol_search') + (pickForWatchlist ? ' → ' + TM.t('watchlist') : ''), icon: 'search', body: TM.el('div', {}, input, chips, list) });
+    /* re-render rows as quotes arrive; unsubscribe when the modal closes */
+    const onTk = () => { if (!document.body.contains(list)) return; const st = list.scrollTop; buildList(); list.scrollTop = st; };
+    TM.bus.on('tickers', onTk);
+    const md = TM.openModal({ title: TM.t('symbol_search') + (pickForWatchlist ? ' → ' + TM.t('watchlist') : ''), icon: 'search', body: TM.el('div', {}, input, chips, list), onClose: () => { clearTimeout(pickTkTimer); pickPending.clear(); TM.bus.off('tickers', onTk); } });
     setTimeout(() => input.focus(), 30);
   },
 
