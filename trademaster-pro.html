@@ -1187,11 +1187,21 @@ const Yahoo = {
 TM.Yahoo = Yahoo;
 
 /* Yahoo interval / range mapping (per app timeframe).
-   App TFs not listed here (e.g. 1s) fall back to the demo simulator. */
-TM.YAHOO_TF = { '1m': '1m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m', '1h': '60m', '2h': '60m', '4h': '60m', '1d': '1d', '1w': '1wk', '1M': '1mo' };
-TM.YAHOO_AGG = { '3m': [3, 5 * 60000], '45m': [3, 15 * 60000], '2h': [2, 60 * 60000], '4h': [4, 60 * 60000] };
-TM.YAHOO_RANGE = { '1m': '7d', '3m': '1mo', '5m': '60d', '15m': '60d', '30m': '60d', '45m': '60d', '1h': '6mo', '2h': '730d', '4h': '730d', '1d': '5y', '1w': '10y', '1M': 'max' };
+   1s has no Yahoo interval — crypto serves it natively via Binance; other
+   classes fall back to the demo simulator. 3m must aggregate from the 1m base:
+   5m is not divisible by 3, so mapping 3m→5m would silently produce 15m bars. */
+TM.YAHOO_TF = { '1m': '1m', '3m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m', '1h': '60m', '2h': '60m', '4h': '60m', '1d': '1d', '1w': '1wk', '1M': '1mo' };
+TM.YAHOO_AGG = { '3m': [3, 60000], '45m': [3, 15 * 60000], '2h': [2, 60 * 60000], '4h': [4, 60 * 60000] };
+TM.YAHOO_RANGE = { '1m': '7d', '3m': '7d', '5m': '60d', '15m': '60d', '30m': '60d', '45m': '60d', '1h': '6mo', '2h': '730d', '4h': '730d', '1d': '5y', '1w': '10y', '1M': 'max' };
 TM.YAHOO_POLL = { '1m': '2d', '3m': '5d', '5m': '5d', '15m': '5d', '30m': '10d', '45m': '10d', '1h': '1mo', '2h': '3mo', '4h': '3mo', '1d': '3mo', '1w': '2y', '1M': '5y' };
+/* Binance serves every app timeframe natively except 45m → aggregate 3×15m.
+   binanceBars() is the single place that knows about Binance aggregation. */
+TM.BINANCE_AGG = { '45m': [3, 15 * 60000] };
+function binanceBars(fetched, tf) {
+  const ag = TM.BINANCE_AGG[tf];
+  return ag ? aggregate(fetched, ag[0], ag[1]) : fetched;
+}
+TM.binanceBars = binanceBars;
 /* fetch → app timeframe (slicing + bucket aggregation) — shared by panel load & poll */
 function yahooBars(fetched, tf, maxBars) {
   let bars = fetched.slice(-(maxBars || 1500));
@@ -1327,6 +1337,7 @@ TM.data = {
   async loadPanel(panel, opts) {
     opts = opts || {};
     panel.loading = true; panel.render();
+    panel._bb = null; /* last raw base-interval bar cache (WS bucket merge) */
     const meta = SYM_MAP[panel.symbol] || SYMBOLS[0];
     const tf = panel.tf;
     const key = meta.s + '|' + tf;
@@ -1336,7 +1347,7 @@ TM.data = {
       try {
         const bi = TM.BINANCE_TF[tf];
         const fetched = await Binance.klines(meta.s, bi, 1000);
-        candles = tf === '45m' ? aggregate(fetched, 3, 15 * 60000) : fetched;
+        candles = binanceBars(fetched, tf);
         mode = 'live'; srcTag = 'binance';
       } catch (e) {
         TM.log('Binance unreachable (' + meta.s + ' ' + tf + '): ' + e.message + ' — falling back to demo', 'warn');
@@ -1378,13 +1389,32 @@ TM.data = {
   },
 
   subscribePanel(panel) {
-    const stream = panel.symbol.toLowerCase() + '@kline_' + TM.BINANCE_TF[panel.tf];
+    const baseIv = TM.BINANCE_TF[panel.tf];
+    const stream = panel.symbol.toLowerCase() + '@kline_' + baseIv;
+    const baseMs = TM.TF_MS[baseIv] || TM.TF_MS[panel.tf] || 60000;
+    const step = TM.TF_MS[panel.tf] || baseMs;
     const fn = (k) => {
       if (k.s && k.s.toUpperCase && k.s.toUpperCase() !== panel.symbol) return;
       const kk = k.k;
       if (!kk) return;
       const bar = { t: kk.t, o: +kk.o, h: +kk.h, l: +kk.l, c: +kk.c, v: +kk.v };
-      panel.applyLive(bar, kk.x === true);
+      /* live base-interval bars must land in the panel's own tf bucket:
+         on aggregated TFs (45m ← 15m) merge into the last bucket candle
+         instead of appending raw bars that would corrupt the series. */
+      let out = bar, closed = kk.x === true;
+      if (baseMs !== step) {
+        const bt = Math.floor(bar.t / step) * step;
+        const lastC = panel.data[panel.data.length - 1];
+        if (lastC && lastC.t === bt) {
+          /* same base candle keeps updating (Binance sends full state, not deltas):
+             replace its volume contribution; h/l only grow within a bucket */
+          const dv = panel._bb && panel._bb.t === bar.t ? bar.v - panel._bb.v : bar.v;
+          out = { t: bt, o: lastC.o, h: Math.max(lastC.h, bar.h), l: Math.min(lastC.l, bar.l), c: bar.c, v: Math.max(0, lastC.v + dv) };
+        } else out = { t: bt, o: bar.o, h: bar.h, l: bar.l, c: bar.c, v: bar.v };
+        panel._bb = bar;
+        closed = kk.x === true && bar.t + baseMs === bt + step; /* bucket end only */
+      }
+      panel.applyLive(out, closed);
       const tk = TM.tickers[panel.symbol] || (TM.tickers[panel.symbol] = {});
       tk.price = bar.c; tk.ts = Date.now();
       TM.bus.emit('tick', panel.symbol, bar.c);
@@ -1444,7 +1474,7 @@ TM.data = {
       if (panel.mode === 'live' && panel.srcTag === 'binance') {
         const bi = TM.BINANCE_TF[panel.tf];
         const old = await Binance.klines(meta.s, bi, 1000, panel.data[0].t - 1);
-        const agg = panel.tf === '45m' ? aggregate(old, 3, 15 * 60000) : old;
+        const agg = binanceBars(old, panel.tf);
         if (agg.length && agg[agg.length - 1].t < panel.data[0].t) { panel.prepend(agg); TM.log('Loaded ' + agg.length + ' older bars for ' + meta.s + ' ' + panel.tf); }
       } else if (panel.mode === 'live' && panel.srcTag === 'yahoo' && TM.YAHOO_TF[panel.tf]) {
         const span = (TM.TF_MS[panel.tf] || 3600000) * 1100;
@@ -1565,7 +1595,7 @@ TM.data = {
     if (meta.src === 'binance') {
       try {
         const f = await Binance.klines(sym, TM.BINANCE_TF[tf], 1000);
-        candles = tf === '45m' ? aggregate(f, 3, 15 * 60000) : f; mode = 'live'; srcTag = 'binance';
+        candles = binanceBars(f, tf); mode = 'live'; srcTag = 'binance';
       } catch (e) { candles = null; }
     } else if (meta.src === 'yahoo' && TM.YAHOO_TF[tf] && (Yahoo.relay() || Yahoo.directOk !== false)) {
       try {
