@@ -1,0 +1,18 @@
+# TRADEMASTER PRO push server — see README.md
+name = "trademaster-push"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "SUBS"
+id = "PUT_YOUR_KV_NAMESPACE_ID_HERE"   # npx wrangler kv namespace create SUBS
+
+[vars]
+# your site origin(s), comma separated, e.g. "https://trademaster-pro.waeldev.workers.dev"
+ALLOWED_ORIGIN = ""
+VAPID_SUBJECT = "mailto:you@example.com"
+# secrets (npm run gen-vapid, then wrangler secret put): VAPID_PUBLIC, VAPID_PRIVATE, PUSH_KEY

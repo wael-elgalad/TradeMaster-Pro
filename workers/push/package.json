@@ -1,0 +1,16 @@
+{
+  "name": "trademaster-push",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build-engine": "node scripts/build-engine.mjs",
+    "gen-vapid": "node scripts/gen-vapid.mjs",
+    "test": "node test/run.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "acorn": "^8.14.0",
+    "http_ece": "^1.2.0",
+    "web-push": "^3.6.7"
+  }
+}
