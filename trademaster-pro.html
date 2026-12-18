@@ -565,6 +565,7 @@ const I18N = {
     pct_change: 'Price % change', rsi_above: 'RSI above', rsi_below: 'RSI below', macd_cross: 'MACD cross',
     volume_above: 'Volume above average ×', sr_touch: 'Support/Resistance touch', script_alert: 'Script alertcondition',
     install_app: 'Install app', install_ios: 'On iPhone: open the site in Safari, tap Share, then "Add to Home Screen".', install_other: 'In the browser menu choose "Install app" or "Add to Home screen".', install_done: 'The app is already installed', test_notif: 'Test notification', notif_test_body: 'Notifications are working', notif_failed: 'This browser could not show the notification', demo_tag: 'DEMO data',
+    ch_push: 'Server push', push_title: 'Phone notifications (even when the app is closed)', push_url: 'Push server URL', push_key: 'Password (PUSH_KEY)', push_hint: 'The server checks your alerts every minute. Binance symbols only (price, % change, RSI, MACD, volume, S/R and signals).', push_enable: 'Enable', push_disable: 'Disable', push_on: 'Push is enabled on this device', push_off: 'Server push is not enabled', push_sent: 'Sent — wait for the notification', push_failed: 'Could not sync with the server', push_need_cfg: 'Enable server push first from the menu (⋯)', push_unsupported: 'Will not run on the server (unsupported type or symbol)',
     signal_alert: 'New BUY/SELL signal', cooldown: 'Cooldown (min)', channels: 'Channels', ch_app: 'In-app',
     ch_browser: 'Browser', ch_email: 'Email', ch_telegram: 'Telegram', note: 'Note', no_alerts: 'No alerts yet. Create your first alert from the toolbar.',
     alert_created: 'Alert created', alert_fired: 'Alert triggered', alert_deleted: 'Alert deleted', threshold: 'Level',
@@ -666,6 +667,7 @@ const I18N = {
     pct_change: 'نسبة تغير السعر', rsi_above: 'RSI أعلى من', rsi_below: 'RSI أدنى من', macd_cross: 'تقاطع MACD',
     volume_above: 'حجم يتجاوز المتوسط ×', sr_touch: 'لمس دعم/مقاومة', script_alert: 'تنبيه من السكربت',
     install_app: 'تثبيت التطبيق على الموبايل', install_ios: 'على iPhone: افتح الموقع في Safari، ثم زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».', install_other: 'من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».', install_done: 'التطبيق مثبت بالفعل', test_notif: 'تجربة الإشعارات', notif_test_body: 'الإشعارات تعمل', notif_failed: 'تعذر عرض الإشعار على هذا المتصفح', demo_tag: 'بيانات تجريبية',
+    ch_push: 'إشعار من السيرفر', push_title: 'إشعارات الموبايل (حتى والتطبيق مغلق)', push_url: 'رابط سيرفر الإشعارات', push_key: 'كلمة السر (PUSH_KEY)', push_hint: 'السيرفر يفحص التنبيهات كل دقيقة. يدعم تنبيهات Binance فقط (السعر، التغير %، RSI، MACD، الحجم، الدعم/المقاومة، الإشارات).', push_enable: 'تفعيل', push_disable: 'إيقاف', push_on: 'الإشعارات مفعّلة على هذا الجهاز', push_off: 'الإشعارات من السيرفر غير مفعّلة', push_sent: 'تم الإرسال، انتظر الإشعار', push_failed: 'تعذّرت المزامنة مع السيرفر', push_need_cfg: 'فعّل إشعارات السيرفر أولاً من القائمة (⋯)', push_unsupported: 'لن تعمل من السيرفر (أنواع أو رموز غير مدعومة)',
     signal_alert: 'إشارة شراء/بيع جديدة', cooldown: 'فترة التهدئة (دقيقة)', channels: 'القنوات', ch_app: 'داخل التطبيق',
     ch_browser: 'المتصفح', ch_email: 'البريد الإلكتروني', ch_telegram: 'تيليجرام', note: 'ملاحظة', no_alerts: 'لا توجد تنبيهات بعد. أنشئ تنبيهك الأول من شريط الأدوات.',
     alert_created: 'تم إنشاء التنبيه', alert_fired: 'تم تفعيل التنبيه', alert_deleted: 'تم حذف التنبيه', threshold: 'المستوى',
@@ -5565,7 +5567,7 @@ TM.alerts = {
     TM.store.set('notifs', this.notifs);
     TM.bus.emit('notifs');
     TM.log('[alert] fired: ' + this.describe(a) + ' — ' + desc, 'warn');
-    if (a.channels && a.channels.browser) this.notify(title, desc || '', a.id + ':' + Date.now());
+    if (a.channels && a.channels.browser && !(a.channels.push && TM.push.enabled())) this.notify(title, desc || '', a.id + ':' + Date.now());
   },
   /* Android browsers only allow notifications through the service worker */
   async notify(title, body, tag) {
@@ -5613,7 +5615,7 @@ TM.ui.alertModal = function (preset) {
     TM.el('input', { type: 'checkbox', checked: on, disabled: req ? 'disabled' : null }),
     TM.el('span', { class: 'sw' }), TM.el('span', { text: label }), req ? TM.el('span', { class: 'tag-req', text: 'BACKEND' }) : null);
   const channels = TM.el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
-    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
+    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_push'), TM.push.enabled()), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
 
   const renderParams = () => {
     pWrap.innerHTML = '';
@@ -5650,11 +5652,131 @@ TM.ui.alertModal = function (preset) {
     if (t === 'script') params.title = (TM.charts.active() && TM.charts.active()._scriptConds && TM.charts.active()._scriptConds[0]) ? TM.charts.active()._scriptConds[0].title : 'condition';
     const ch = TM.$$('.switch-row input', body).map(i => i.checked);
     if (ch[1] && 'Notification' in window && Notification.permission === 'default') TM.alerts.requestBrowser();
-    TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1] }, active: true });
+    if (ch[2] && !TM.push.enabled()) { TM.toast(TM.t('push_need_cfg'), 'warn', 6000); }
+    TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1], push: ch[2] }, active: true });
     TM.ui.sidebar.renderAlerts();
     md.close();
   } });
   const md = TM.openModal({ title: TM.t('alert_new'), icon: 'bell', body, footer: [cancel, ok] });
+};
+/* ============================================================
+   TRADEMASTER PRO — push.js
+   Server push: sends your alerts to the push Worker (workers/push)
+   which evaluates them every minute and notifies this device even
+   when the app is closed.
+   ============================================================ */
+TM.push = {
+  cfg: TM.store.get('pushCfg', { url: '', key: '', on: false }),
+  _timer: null,
+  save() { TM.store.set('pushCfg', this.cfg); TM.bus.emit('push'); },
+  configured() { return !!(this.cfg.url && this.cfg.key); },
+  enabled() { return !!(this.configured() && this.cfg.on); },
+  supported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && /^https:$|^http:$/.test(location.protocol); },
+  base() { return this.cfg.url.trim().replace(/\/+$/, ''); },
+
+  async _post(path, body) {
+    const r = await fetch(this.base() + path, { method: 'POST', headers: { 'content-type': 'application/json', 'X-TM-Key': this.cfg.key }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  },
+
+  /* the alerts the server should evaluate: only those with the Push channel on */
+  buildAlerts() {
+    return TM.alerts.list.filter(a => a.channels && a.channels.push).map(a => {
+      const m = SYM_MAP[a.sym] || {};
+      return {
+        id: a.id, sym: a.sym, tf: a.tf, type: a.type, params: a.params || {}, cooldown: a.cooldown || 5, note: a.note || '',
+        label: TM.t('alert_fired') + ' — ' + TM.alerts.describe(a), active: a.active !== false,
+        meta: { src: m.src || 'other', digits: m.digits == null ? 2 : m.digits }
+      };
+    });
+  },
+
+  _key(b64) { const s = b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - b64.length % 4) % 4); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); },
+
+  async _subscription(create) {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (create) {
+      const v = await fetch(this.base() + '/vapid').then(r => r.json());
+      if (!v.key) throw new Error('server has no VAPID key');
+      const want = this._key(v.key);
+      if (sub) {
+        const have = sub.options && sub.options.applicationServerKey && new Uint8Array(sub.options.applicationServerKey);
+        if (have && (have.length !== want.length || have.some((x, i) => x !== want[i]))) { await sub.unsubscribe(); sub = null; }
+      }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+    }
+    return sub;
+  },
+
+  async sync(quiet) {
+    if (!this.enabled()) return;
+    try {
+      const sub = await this._subscription(false);
+      if (!sub) { this.cfg.on = false; this.save(); return; }
+      const res = await this._post('/sync', { subscription: sub.toJSON(), alerts: this.buildAlerts(), sens: TM.signals.sens });
+      const bad = (res.unsupported || []).map(id => TM.alerts.list.find(a => a.id === id)).filter(Boolean);
+      if (bad.length && !quiet) TM.toast(TM.t('push_unsupported') + ': ' + bad.map(a => TM.alerts.describe(a)).join(' · '), 'warn', 9000);
+      return res;
+    } catch (e) { TM.log('[push] sync failed: ' + e.message, 'warn'); if (!quiet) TM.toast(TM.t('push_failed') + ': ' + e.message, 'err', 7000); }
+  },
+  syncSoon() { if (!this.enabled()) return; clearTimeout(this._timer); this._timer = setTimeout(() => this.sync(false), 1500); },
+
+  async enable() {
+    if (!this.configured()) throw new Error(TM.t('push_need_cfg'));
+    if (!this.supported()) throw new Error(/iphone|ipad|ipod/i.test(navigator.userAgent) ? TM.t('install_ios') : TM.t('notif_failed'));
+    if (!(await TM.alerts.requestBrowser())) throw new Error(TM.t('notif_browser_denied'));
+    await this._subscription(true);
+    this.cfg.on = true; this.save();
+    const res = await this.sync(true);
+    if (!res) { this.cfg.on = false; this.save(); throw new Error(TM.t('push_failed')); }
+    return res;
+  },
+  async disable() {
+    try {
+      const sub = await this._subscription(false);
+      if (sub) { await this._post('/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+    } finally { this.cfg.on = false; this.save(); }
+  },
+  async test() {
+    const sub = await this._subscription(false);
+    if (!sub) throw new Error(TM.t('push_off'));
+    await this._post('/test', { endpoint: sub.endpoint, text: TM.t('notif_test_body') });
+  },
+
+  init() {
+    TM.bus.on('alerts', () => this.syncSoon());
+    const set = TM.signals.setSens;
+    TM.signals.setSens = (s) => { set.call(TM.signals, s); this.syncSoon(); };
+    if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
+      const m = e.data || {};
+      if (m.type === 'push' && m.data && m.data.tag === 'test') TM.toast(m.data.title + ': ' + m.data.body, 'ok', 5000, TM.icon('bell'));
+      if (m.type === 'resubscribe') this._subscription(true).then(() => this.sync(true)).catch(() => {});
+    });
+    if (this.enabled()) setTimeout(() => this.sync(true), 4000);   /* refresh server copy at start-up */
+  }
+};
+
+TM.ui.pushModal = function () {
+  const P = TM.push;
+  const fld = (label, id, val, type, ph) => TM.el('div', { class: 'field' }, TM.el('label', { text: label }),
+    TM.el('input', { id, type: type || 'text', value: val || '', placeholder: ph || '', autocomplete: 'off', style: 'width:100%' }));
+  const st = TM.el('div', { class: 'hint', style: 'margin-top:8px;min-height:18px' });
+  const say = (t, bad) => { st.textContent = t; st.style.color = bad ? 'var(--down)' : 'var(--text-dim)'; };
+  const read = () => { P.cfg.url = TM.$('#push-url', body).value.trim(); P.cfg.key = TM.$('#push-key', body).value.trim(); P.save(); };
+  const run = (fn, okMsg) => async () => { read(); say('…'); try { await fn(); say(okMsg); show(); } catch (e) { say(e.message, true); } };
+  const show = () => { say(P.enabled() ? TM.t('push_on') : TM.t('push_off')); };
+  const body = TM.el('div', {},
+    fld(TM.t('push_url'), 'push-url', P.cfg.url, 'text', 'https://trademaster-push.<name>.workers.dev'),
+    fld(TM.t('push_key'), 'push-key', P.cfg.key, 'password'),
+    TM.el('div', { class: 'hint', style: 'margin-top:4px', text: TM.t('push_hint') }), st);
+  const enable = TM.el('button', { class: 'btn primary', text: TM.t('push_enable'), onclick: run(() => P.enable(), TM.t('push_on')) });
+  const test = TM.el('button', { class: 'btn ghost', text: TM.t('test_notif'), onclick: run(() => P.test(), TM.t('push_sent')) });
+  const off = TM.el('button', { class: 'btn ghost', text: TM.t('push_disable'), onclick: run(() => P.disable(), TM.t('push_off')) });
+  const md = TM.openModal({ title: TM.t('push_title'), icon: 'bell', body, footer: [off, test, enable] });
+  show();
 };
 /* ============================================================
    TRADEMASTER PRO — sidebar.js
@@ -6874,6 +6996,7 @@ TM.app = {
     });
     TM.$('#btn-more').addEventListener('click', (e) => this.moreMenu(e.currentTarget));
     TM.pwa.init();
+    TM.push.init();
     TM.$('#btn-toggle-side').addEventListener('click', () => TM.$('#sidebar').classList.toggle('open'));
     TM.$('#btn-toggle-toolbar').addEventListener('click', () => {
       const t = TM.$('#toolbar');
@@ -6899,6 +7022,7 @@ TM.app = {
       'sep',
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
     ], anchor, { alignEnd: true });
   },
@@ -6909,6 +7033,7 @@ TM.app = {
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() },
       { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
+      { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -7159,6 +7284,15 @@ TM.selftest = {
       } catch (e) { ok = false; }
       TM.data.getSeries = keep; delete TM.alerts._sigCache[al.id];
       A('Signal alert fires once per new signal', ok);
+    }
+    /* 16f push payload sent to the server */
+    {
+      const probe = { id: 'selftest-push', sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 5 }, cooldown: 7, note: 'n', channels: { push: true }, active: true };
+      const off = { id: 'selftest-nopush', sym: 'BTCUSDT', tf: '15m', type: 'rsi_above', params: { level: 70 }, channels: { push: false }, active: true };
+      TM.alerts.list.push(probe, off);
+      const out = TM.push.buildAlerts().filter(x => x.id.indexOf('selftest-') === 0);
+      TM.alerts.list = TM.alerts.list.filter(x => x.id.indexOf('selftest-') !== 0);
+      A('Push sync payload', out.length === 1 && out[0].id === 'selftest-push' && out[0].meta.src === 'binance' && out[0].cooldown === 7 && /BTCUSDT/.test(out[0].label));
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
