@@ -72,6 +72,7 @@ const I18N = {
     alert_new: 'Create alert', alert_type: 'Alert type', price_above: 'Price crosses above', price_below: 'Price crosses below',
     pct_change: 'Price % change', rsi_above: 'RSI above', rsi_below: 'RSI below', macd_cross: 'MACD cross',
     volume_above: 'Volume above average ×', sr_touch: 'Support/Resistance touch', script_alert: 'Script alertcondition',
+    install_app: 'Install app', install_ios: 'On iPhone: open the site in Safari, tap Share, then "Add to Home Screen".', install_other: 'In the browser menu choose "Install app" or "Add to Home screen".', install_done: 'The app is already installed', test_notif: 'Test notification', notif_test_body: 'Notifications are working', notif_failed: 'This browser could not show the notification', demo_tag: 'DEMO data',
     signal_alert: 'New BUY/SELL signal', cooldown: 'Cooldown (min)', channels: 'Channels', ch_app: 'In-app',
     ch_browser: 'Browser', ch_email: 'Email', ch_telegram: 'Telegram', note: 'Note', no_alerts: 'No alerts yet. Create your first alert from the toolbar.',
     alert_created: 'Alert created', alert_fired: 'Alert triggered', alert_deleted: 'Alert deleted', threshold: 'Level',
@@ -172,6 +173,7 @@ const I18N = {
     alert_new: 'إنشاء تنبيه', alert_type: 'نوع التنبيه', price_above: 'السعر يتجاوز', price_below: 'السعر ينكسر تحت',
     pct_change: 'نسبة تغير السعر', rsi_above: 'RSI أعلى من', rsi_below: 'RSI أدنى من', macd_cross: 'تقاطع MACD',
     volume_above: 'حجم يتجاوز المتوسط ×', sr_touch: 'لمس دعم/مقاومة', script_alert: 'تنبيه من السكربت',
+    install_app: 'تثبيت التطبيق على الموبايل', install_ios: 'على iPhone: افتح الموقع في Safari، ثم زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».', install_other: 'من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».', install_done: 'التطبيق مثبت بالفعل', test_notif: 'تجربة الإشعارات', notif_test_body: 'الإشعارات تعمل', notif_failed: 'تعذر عرض الإشعار على هذا المتصفح', demo_tag: 'بيانات تجريبية',
     signal_alert: 'إشارة شراء/بيع جديدة', cooldown: 'فترة التهدئة (دقيقة)', channels: 'القنوات', ch_app: 'داخل التطبيق',
     ch_browser: 'المتصفح', ch_email: 'البريد الإلكتروني', ch_telegram: 'تيليجرام', note: 'ملاحظة', no_alerts: 'لا توجد تنبيهات بعد. أنشئ تنبيهك الأول من شريط الأدوات.',
     alert_created: 'تم إنشاء التنبيه', alert_fired: 'تم تفعيل التنبيه', alert_deleted: 'تم حذف التنبيه', threshold: 'المستوى',
@@ -421,7 +423,9 @@ TM.menu = (items, anchor, opts) => {
     mn.appendChild(row);
   }
   document.body.appendChild(mn);
-  const r = anchor.getBoundingClientRect();
+  /* anchors hidden on phones fall back to the "more" button */
+  let r = anchor.getBoundingClientRect();
+  if (!r.width && TM.$('#btn-more')) r = TM.$('#btn-more').getBoundingClientRect();
   mn.style.visibility = 'hidden'; mn.style.display = 'block';
   const mw = mn.offsetWidth, mh = mn.offsetHeight;
   let x = opts.alignEnd ? r.right - mw : r.left;

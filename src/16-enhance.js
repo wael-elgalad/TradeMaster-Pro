@@ -184,7 +184,7 @@ TM.poscalc = {
 
 /* ---------------- candlestick pattern layer ---------------- */
 TM.patterns = {
-  cfg: TM.store.get('patCfg', { on: true, engulf: true, pin: true, star: true, doji: false, inside: false }),
+  cfg: TM.store.get('patCfg', { on: Math.min(innerWidth, innerHeight) > 640, engulf: true, pin: true, star: true, doji: false, inside: false }),
   setCfg(k, v) { TM.patterns.cfg[k] = v; TM.store.set('patCfg', TM.patterns.cfg); TM.charts.each(p => p.invalidate()); },
 
   /* kinds: BENG/SENG engulfing · HAMMER/SSTAR pin bar · DOJI · MSTAR/ESTAR star · INSIDE.

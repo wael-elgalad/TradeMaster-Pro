@@ -61,6 +61,8 @@ TM.app = {
       const el = document.documentElement;
       if (!document.fullscreenElement) el.requestFullscreen && el.requestFullscreen(); else document.exitFullscreen && document.exitFullscreen();
     });
+    TM.$('#btn-more').addEventListener('click', (e) => this.moreMenu(e.currentTarget));
+    TM.pwa.init();
     TM.$('#btn-toggle-side').addEventListener('click', () => TM.$('#sidebar').classList.toggle('open'));
     TM.$('#btn-toggle-toolbar').addEventListener('click', () => {
       const t = TM.$('#toolbar');
@@ -68,11 +70,34 @@ TM.app = {
     });
   },
 
+  moreMenu(anchor) {
+    const press = (id) => () => setTimeout(() => TM.$('#' + id).click(), 0);
+    const item = (label, id, icon) => ({ label, icon, onClick: press(id) });
+    TM.menu([
+      item(TM.t('alerts'), 'btn-alerts', 'bell'),
+      item(TM.$('#type-label').textContent, 'type-btn'),
+      item(TM.t('smc'), 'btn-smc'),
+      item(TM.t('ai_analyst'), 'btn-analyst'),
+      item(TM.t('layout'), 'layout-btn'),
+      'sep',
+      item(TM.t('save'), 'btn-save-ws', 'save'),
+      item('PNG', 'btn-snap', 'download'),
+      item(TM.t('share_url'), 'btn-share', 'link'),
+      item('Theme', 'btn-theme'),
+      item('AR / EN', 'btn-lang'),
+      'sep',
+      { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
+      { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
+    ], anchor, { alignEnd: true });
+  },
+
   profileMenu(anchor) {
     TM.menu([
       { header: 'TRADEMASTER PRO v' + TM.version },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() },
-      { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.requestBrowser() },
+      { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -188,7 +213,7 @@ TM.selftest = {
     return ok;
   },
   results: [],
-  run(showModal) {
+  async run(showModal) {
     this.results = [];
     const A = (n, c, d) => this.assert(n, c, d);
     const math = TM.ind.math;
@@ -307,6 +332,22 @@ TM.selftest = {
         A('Legend escapes script titles and colors', P.lgRows.querySelector('.xss-probe') === null);
         P.indicators.pop(); P._indCache.delete(id); P._legend();
       }
+    }
+    /* 16e signal alerts: fire once per new confirmed signal, from the alert's own series */
+    {
+      const sg = whole.signals.filter(z => z.i >= 200 && z.i < walk.length - 3)[0];
+      const keep = TM.data.getSeries;
+      const al = { id: 'selftest-sig', sym: 'BTCUSDT', tf: '15m', type: 'signal', params: {}, active: true };
+      let ok = false;
+      try {
+        const feed = (n) => { TM.data.getSeries = async () => ({ candles: walk.slice(0, n), mode: 'live', srcTag: 'binance' }); };
+        feed(sg.i + 1); const r0 = await TM.alerts.evaluate(al);
+        feed(sg.i + 2); const r1 = await TM.alerts.evaluate(al);
+        al.seenT = r1.seenT; const r2 = await TM.alerts.evaluate(al);
+        ok = !r0.hit && r1.hit && r1.seenT === sg.t && !r2.hit;
+      } catch (e) { ok = false; }
+      TM.data.getSeries = keep; delete TM.alerts._sigCache[al.id];
+      A('Signal alert fires once per new signal', ok);
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
@@ -428,6 +469,24 @@ TM.selftest = {
       }
       return { pass, total: this.results.length };
     });
+  }
+};
+
+/* ---------- installable app (PWA) ---------- */
+TM.pwa = {
+  _prompt: null,
+  isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); },
+  installed() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; },
+  init() {
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); this._prompt = e; });
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      navigator.serviceWorker.register('sw.js').catch((e) => TM.log('[pwa] ' + e.message, 'warn'));
+    }
+  },
+  async install() {
+    if (this.installed()) return TM.toast(TM.t('install_done'), 'ok');
+    if (this._prompt) { this._prompt.prompt(); await this._prompt.userChoice; this._prompt = null; return; }
+    TM.toast(TM.t(this.isIOS() ? 'install_ios' : 'install_other'), 'info', 9000);
   }
 };
 

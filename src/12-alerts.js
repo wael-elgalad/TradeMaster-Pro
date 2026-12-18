@@ -86,13 +86,14 @@ TM.alerts = {
         return { hit: near, desc: 'near S/R level' };
       }
       case 'signal': {
-        /* fires when a new confirmed signal exists after lastSeen */
-        const sigs = this._panelSignals(a);
-        if (!sigs.length) return { hit: false };
-        const lastSig = sigs[sigs.length - 1];
-        const seen = this._state[a.id + ':sigseen'] || 0;
-        this._state[a.id + ':sigseen'] = lastSig.t;
-        return { hit: seen !== 0 && lastSig.t > seen && lastSig.t > (a.lastFired || 0), desc: (lastSig.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + TM.fmt.price(lastSig.price, 4) };
+        /* computed from the alert's own series, so the chart does not need to be open.
+           a.seenT = bar time of the last signal already handled (persisted). */
+        if (a.seenT == null) { a.seenT = last.t - 1; this.save(); }
+        const sigs = this._seriesSignals(a, candles);
+        const fresh = sigs.filter(z => z.t > a.seenT);
+        if (!fresh.length) return { hit: false };
+        const z = fresh[fresh.length - 1];
+        return { hit: true, seenT: z.t, desc: (z.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + TM.fmt.price(z.price, SYM_MAP[a.sym].digits) + ' · SL ' + TM.fmt.price(z.sl, SYM_MAP[a.sym].digits) + ' · TP1 ' + TM.fmt.price(z.tp1, SYM_MAP[a.sym].digits) };
       }
       case 'script': {
         const panel = TM.charts && TM.charts.panels.find(p => p.symbol === a.sym && p.tf === a.tf);
@@ -103,14 +104,24 @@ TM.alerts = {
       default: return { hit: false };
     }
   },
-  _panelSignals(a) {
-    const panel = TM.charts && TM.charts.panels.find(p => p.symbol === a.sym && p.tf === a.tf);
-    if (panel && panel.signals.length) return panel.signals;
-    return [];
+  _sigCache: {},
+  _seriesSignals(a, candles) {
+    const key = candles.length + '|' + candles[candles.length - 1].t;
+    const c = this._sigCache[a.id];
+    if (c && c.key === key) return c.list;
+    const P = { data: candles, symbol: a.sym, tf: a.tf, type: 'candles', meta: SYM_MAP[a.sym], rev: 0, signals: [], silent: true };
+    TM.signals.computePanel(P, true);
+    this._sigCache[a.id] = { key, list: P.signals };
+    return P.signals;
   },
 
   checkAll: async function () {
-    if (document.hidden) return;
+    /* keeps running while the app is in the background; one pass at a time */
+    if (this._busy) return;
+    this._busy = true;
+    try { await this._checkList(); } finally { this._busy = false; }
+  },
+  async _checkList() {
     for (const a of this.list) {
       if (a.active === false) continue;
       const st = this._state[a.id] || (this._state[a.id] = { armed: true });
@@ -119,11 +130,14 @@ TM.alerts = {
       let res;
       try { res = await this.evaluate(a); } catch (e) { continue; }
       if (!res) continue;
-      if (res.hit && st.armed) {
+      /* signal alerts de-duplicate by bar time, the others by re-arming */
+      if (res.hit && (st.armed || a.type === 'signal')) {
         st.armed = false;
+        if (res.seenT != null) a.seenT = res.seenT;
         a.lastFired = Date.now();
         this.save();
-        this.fire(a, res.desc);
+        const ser = TM.data._seriesCache.get(a.sym + '|' + a.tf);
+        this.fire(a, res.desc + (ser && ser.mode === 'demo' ? ' · ' + TM.t('demo_tag') : ''));
       } else if (!res.hit) {
         st.armed = true;
       }
@@ -138,20 +152,34 @@ TM.alerts = {
     TM.store.set('notifs', this.notifs);
     TM.bus.emit('notifs');
     TM.log('[alert] fired: ' + this.describe(a) + ' — ' + desc, 'warn');
-    if (a.channels && a.channels.browser && 'Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(title, { body: desc || '', tag: a.id }); } catch (e) {}
-    }
+    if (a.channels && a.channels.browser) this.notify(title, desc || '', a.id + ':' + Date.now());
   },
-  requestBrowser() {
-    if (!('Notification' in window)) { TM.toast('Browser notifications unsupported', 'warn'); return; }
-    Notification.requestPermission().then(p => {
-      TM.toast(p === 'granted' ? TM.t('notif_browser_on') : TM.t('notif_browser_denied'), p === 'granted' ? 'ok' : 'warn');
-    });
+  /* Android browsers only allow notifications through the service worker */
+  async notify(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+    const opts = { body, tag, icon: 'icon-192.png', badge: 'icon-192.png' };
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg && reg.active) await reg.showNotification(title, opts);
+      else new Notification(title, opts);
+      return true;
+    } catch (e) { TM.log('[alert] notification failed: ' + e.message, 'warn'); return false; }
+  },
+  async requestBrowser() {
+    if (!('Notification' in window)) { TM.toast(TM.pwa.isIOS() ? TM.t('install_ios') : TM.t('notif_failed'), 'warn', 8000); return false; }
+    const p = await Notification.requestPermission();
+    TM.toast(p === 'granted' ? TM.t('notif_browser_on') : TM.t('notif_browser_denied'), p === 'granted' ? 'ok' : 'warn');
+    return p === 'granted';
+  },
+  async test() {
+    if (!(await this.requestBrowser())) return;
+    if (!(await this.notify('TRADEMASTER PRO', TM.t('notif_test_body'), 'test'))) TM.toast(TM.t('notif_failed'), 'warn');
   },
   start() {
     if (this._timer) return;
     this._timer = setInterval(() => this.checkAll(), 4000);
     TM.bus.on('barclose', () => this.checkAll());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.checkAll(); });
   }
 };
 
@@ -172,7 +200,7 @@ TM.ui.alertModal = function (preset) {
     TM.el('input', { type: 'checkbox', checked: on, disabled: req ? 'disabled' : null }),
     TM.el('span', { class: 'sw' }), TM.el('span', { text: label }), req ? TM.el('span', { class: 'tag-req', text: 'BACKEND' }) : null);
   const channels = TM.el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
-    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), false), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
+    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
 
   const renderParams = () => {
     pWrap.innerHTML = '';
@@ -208,6 +236,7 @@ TM.ui.alertModal = function (preset) {
     if (t === 'volume_above') params.mult = +TM.$('#al-mult', body).value;
     if (t === 'script') params.title = (TM.charts.active() && TM.charts.active()._scriptConds && TM.charts.active()._scriptConds[0]) ? TM.charts.active()._scriptConds[0].title : 'condition';
     const ch = TM.$$('.switch-row input', body).map(i => i.checked);
+    if (ch[1] && 'Notification' in window && Notification.permission === 'default') TM.alerts.requestBrowser();
     TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1] }, active: true });
     TM.ui.sidebar.renderAlerts();
     md.close();

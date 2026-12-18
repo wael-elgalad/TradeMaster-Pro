@@ -253,7 +253,7 @@ TM.signals = {
     } else {
       prevLive.score = sc.score; prevLive.factors = sc.factors;
     }
-    TM.bus.emit('signals', panel);
+    if (!panel.silent) TM.bus.emit('signals', panel);
   },
 
   all(panel) { return panel.liveSignal ? panel.signals.concat([panel.liveSignal]) : panel.signals.slice(); }

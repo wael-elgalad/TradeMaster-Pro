@@ -393,7 +393,7 @@ class ChartPanel {
     const { x, y } = this._pos(e);
     TM.charts.setActive(this.id);
     this._ptrs.set(e.pointerId, { x, y });
-    if (this._ptrs.size === 2) { this._pinch = this._pinchDist(); this._dragging = false; this._pan = null; return; }
+    if (this._ptrs.size === 2) { this._pinch = { d: this._pinchDist(), bars: this.view.bars }; this._dragging = false; this._pan = null; return; }
     if (TM.draw && TM.draw.onDown(this, x, y, e)) { this._dragging = 'tool'; return; }
     this._pan = { x0: x, s0: this.view.start };
     this._dragging = 'pan';

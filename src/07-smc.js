@@ -5,7 +5,9 @@
    Non-repainting: uses closed candles only.
    ============================================================ */
 TM.smc = {
-  cfg: TM.store.get('smcCfg', { bos: true, ob: true, fvg: true, sweep: true, eqh: true, pd: false, sr: true, zigzag: true, supply: true }),
+  /* fewer drawing layers by default on phones (saved choices still win) */
+  cfg: TM.store.get('smcCfg', Object.assign({ bos: true, ob: true, fvg: true, sweep: true, eqh: true, pd: false, sr: true, zigzag: true, supply: true },
+    Math.min(innerWidth, innerHeight) <= 640 ? { fvg: false, eqh: false, zigzag: false } : {})),
   setCfg(k, v) { TM.smc.cfg[k] = v; TM.store.set('smcCfg', TM.smc.cfg); TM.bus.emit('smcCfg'); },
 
   compute(panel) {
