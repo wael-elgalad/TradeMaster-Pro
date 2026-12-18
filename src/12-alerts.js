@@ -152,7 +152,7 @@ TM.alerts = {
     TM.store.set('notifs', this.notifs);
     TM.bus.emit('notifs');
     TM.log('[alert] fired: ' + this.describe(a) + ' — ' + desc, 'warn');
-    if (a.channels && a.channels.browser) this.notify(title, desc || '', a.id + ':' + Date.now());
+    if (a.channels && a.channels.browser && !(a.channels.push && TM.push.enabled())) this.notify(title, desc || '', a.id + ':' + Date.now());
   },
   /* Android browsers only allow notifications through the service worker */
   async notify(title, body, tag) {
@@ -200,7 +200,7 @@ TM.ui.alertModal = function (preset) {
     TM.el('input', { type: 'checkbox', checked: on, disabled: req ? 'disabled' : null }),
     TM.el('span', { class: 'sw' }), TM.el('span', { text: label }), req ? TM.el('span', { class: 'tag-req', text: 'BACKEND' }) : null);
   const channels = TM.el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
-    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
+    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_push'), TM.push.enabled()), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
 
   const renderParams = () => {
     pWrap.innerHTML = '';
@@ -237,7 +237,8 @@ TM.ui.alertModal = function (preset) {
     if (t === 'script') params.title = (TM.charts.active() && TM.charts.active()._scriptConds && TM.charts.active()._scriptConds[0]) ? TM.charts.active()._scriptConds[0].title : 'condition';
     const ch = TM.$$('.switch-row input', body).map(i => i.checked);
     if (ch[1] && 'Notification' in window && Notification.permission === 'default') TM.alerts.requestBrowser();
-    TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1] }, active: true });
+    if (ch[2] && !TM.push.enabled()) { TM.toast(TM.t('push_need_cfg'), 'warn', 6000); }
+    TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1], push: ch[2] }, active: true });
     TM.ui.sidebar.renderAlerts();
     md.close();
   } });

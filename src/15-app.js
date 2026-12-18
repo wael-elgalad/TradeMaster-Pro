@@ -63,6 +63,7 @@ TM.app = {
     });
     TM.$('#btn-more').addEventListener('click', (e) => this.moreMenu(e.currentTarget));
     TM.pwa.init();
+    TM.push.init();
     TM.$('#btn-toggle-side').addEventListener('click', () => TM.$('#sidebar').classList.toggle('open'));
     TM.$('#btn-toggle-toolbar').addEventListener('click', () => {
       const t = TM.$('#toolbar');
@@ -88,6 +89,7 @@ TM.app = {
       'sep',
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
     ], anchor, { alignEnd: true });
   },
@@ -98,6 +100,7 @@ TM.app = {
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() },
       { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
+      { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -348,6 +351,15 @@ TM.selftest = {
       } catch (e) { ok = false; }
       TM.data.getSeries = keep; delete TM.alerts._sigCache[al.id];
       A('Signal alert fires once per new signal', ok);
+    }
+    /* 16f push payload sent to the server */
+    {
+      const probe = { id: 'selftest-push', sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 5 }, cooldown: 7, note: 'n', channels: { push: true }, active: true };
+      const off = { id: 'selftest-nopush', sym: 'BTCUSDT', tf: '15m', type: 'rsi_above', params: { level: 70 }, channels: { push: false }, active: true };
+      TM.alerts.list.push(probe, off);
+      const out = TM.push.buildAlerts().filter(x => x.id.indexOf('selftest-') === 0);
+      TM.alerts.list = TM.alerts.list.filter(x => x.id.indexOf('selftest-') !== 0);
+      A('Push sync payload', out.length === 1 && out[0].id === 'selftest-push' && out[0].meta.src === 'binance' && out[0].cooldown === 7 && /BTCUSDT/.test(out[0].label));
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
