@@ -2,7 +2,13 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b0e14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>TRADEMASTER PRO — Professional Trading &amp; Analysis Terminal</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Cpath d='M7 22 L13 12 L18 17 L25 7' stroke='%2326a69a' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='25' cy='7' r='2.4' fill='%233b82f6'/%3E%3C/svg%3E">
 <style>
@@ -348,6 +354,38 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
   .sig-lv{grid-template-columns:1fr 1fr}
 }
 [dir="rtl"] .brand-name,.rtl-flip{letter-spacing:0}
+
+/* ---------- Phones ---------- */
+#btn-more{display:none}
+@supports (height:100dvh){ body{height:100dvh} }
+@media (max-width:960px){
+  #btn-more{display:inline-flex}
+  #btn-toggle-toolbar,#btn-smc,#btn-analyst,#layout-btn,#btn-save-ws,#btn-snap,#btn-share,#btn-sound,#btn-theme,#btn-lang,#btn-full,#type-btn,#btn-alerts,#topbar .brand,#topbar .tb-sep{display:none!important}
+  #topbar{padding:0 max(6px,env(safe-area-inset-right,0px)) 0 max(6px,env(safe-area-inset-left,0px))}
+  #topbar{gap:2px}
+  #topbar .btn{height:38px;min-width:36px;padding:0 6px;justify-content:center;flex:none}
+  #topbar .sym-btn{min-width:0;flex:1 1 auto;justify-content:flex-start;gap:5px;overflow:hidden}
+  #topbar .sym-btn .sym-src{display:none}
+  #tf-btn #tf-label{font-size:12px}
+  .lg-main{line-height:1.35}
+  .lg-main .lg-src{display:block;width:max-content;max-width:100%;margin:1px 0 2px 0;font-size:9px}
+  .tool-btn{flex:none}
+  .bt-tabs{overflow-x:auto;scrollbar-width:none}
+  .bt-tab{flex:none;white-space:nowrap}
+  .cp-legend,[dir="rtl"] .cp-legend{max-width:calc(100% - 96px)}
+  .lg-main{font-size:11px}
+  .lg-row{font-size:10px;max-height:64px;overflow:hidden}
+  .lg-ind .lg-x,.lg-ind .lg-gear{display:inline;padding:0 5px}
+  .wl-x{visibility:visible}
+  .menu-item{min-height:42px}
+  input,select,textarea,.field input,.field select,.side-search{font-size:16px!important}
+  .ed-input,.ed-hl{font-size:16px!important;line-height:22px}
+  .ed-gutter{line-height:22px}
+  .grid3{grid-template-columns:1fr 1fr}
+}
+@media (max-width:960px) and (max-height:500px){
+  #statusbar{display:none}
+}
 </style>
 </head>
 <body>
@@ -384,6 +422,7 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
     <button class="btn" id="btn-theme" title="Theme"><span id="theme-ic"></span></button>
     <button class="btn" id="btn-lang" title="Language / اللغة"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg><span id="lang-label">EN</span></button>
     <button class="btn" id="btn-full" title="Fullscreen"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button class="btn" id="btn-more" title="More" aria-label="More"><svg class="ic" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
     <button class="btn" id="btn-toggle-side" title="Panel"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
   </header>
 
@@ -525,6 +564,7 @@ const I18N = {
     alert_new: 'Create alert', alert_type: 'Alert type', price_above: 'Price crosses above', price_below: 'Price crosses below',
     pct_change: 'Price % change', rsi_above: 'RSI above', rsi_below: 'RSI below', macd_cross: 'MACD cross',
     volume_above: 'Volume above average ×', sr_touch: 'Support/Resistance touch', script_alert: 'Script alertcondition',
+    install_app: 'Install app', install_ios: 'On iPhone: open the site in Safari, tap Share, then "Add to Home Screen".', install_other: 'In the browser menu choose "Install app" or "Add to Home screen".', install_done: 'The app is already installed', test_notif: 'Test notification', notif_test_body: 'Notifications are working', notif_failed: 'This browser could not show the notification', demo_tag: 'DEMO data',
     signal_alert: 'New BUY/SELL signal', cooldown: 'Cooldown (min)', channels: 'Channels', ch_app: 'In-app',
     ch_browser: 'Browser', ch_email: 'Email', ch_telegram: 'Telegram', note: 'Note', no_alerts: 'No alerts yet. Create your first alert from the toolbar.',
     alert_created: 'Alert created', alert_fired: 'Alert triggered', alert_deleted: 'Alert deleted', threshold: 'Level',
@@ -625,6 +665,7 @@ const I18N = {
     alert_new: 'إنشاء تنبيه', alert_type: 'نوع التنبيه', price_above: 'السعر يتجاوز', price_below: 'السعر ينكسر تحت',
     pct_change: 'نسبة تغير السعر', rsi_above: 'RSI أعلى من', rsi_below: 'RSI أدنى من', macd_cross: 'تقاطع MACD',
     volume_above: 'حجم يتجاوز المتوسط ×', sr_touch: 'لمس دعم/مقاومة', script_alert: 'تنبيه من السكربت',
+    install_app: 'تثبيت التطبيق على الموبايل', install_ios: 'على iPhone: افتح الموقع في Safari، ثم زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».', install_other: 'من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».', install_done: 'التطبيق مثبت بالفعل', test_notif: 'تجربة الإشعارات', notif_test_body: 'الإشعارات تعمل', notif_failed: 'تعذر عرض الإشعار على هذا المتصفح', demo_tag: 'بيانات تجريبية',
     signal_alert: 'إشارة شراء/بيع جديدة', cooldown: 'فترة التهدئة (دقيقة)', channels: 'القنوات', ch_app: 'داخل التطبيق',
     ch_browser: 'المتصفح', ch_email: 'البريد الإلكتروني', ch_telegram: 'تيليجرام', note: 'ملاحظة', no_alerts: 'لا توجد تنبيهات بعد. أنشئ تنبيهك الأول من شريط الأدوات.',
     alert_created: 'تم إنشاء التنبيه', alert_fired: 'تم تفعيل التنبيه', alert_deleted: 'تم حذف التنبيه', threshold: 'المستوى',
@@ -874,7 +915,9 @@ TM.menu = (items, anchor, opts) => {
     mn.appendChild(row);
   }
   document.body.appendChild(mn);
-  const r = anchor.getBoundingClientRect();
+  /* anchors hidden on phones fall back to the "more" button */
+  let r = anchor.getBoundingClientRect();
+  if (!r.width && TM.$('#btn-more')) r = TM.$('#btn-more').getBoundingClientRect();
   mn.style.visibility = 'hidden'; mn.style.display = 'block';
   const mw = mn.offsetWidth, mh = mn.offsetHeight;
   let x = opts.alignEnd ? r.right - mw : r.left;
@@ -2021,7 +2064,7 @@ class ChartPanel {
     const { x, y } = this._pos(e);
     TM.charts.setActive(this.id);
     this._ptrs.set(e.pointerId, { x, y });
-    if (this._ptrs.size === 2) { this._pinch = this._pinchDist(); this._dragging = false; this._pan = null; return; }
+    if (this._ptrs.size === 2) { this._pinch = { d: this._pinchDist(), bars: this.view.bars }; this._dragging = false; this._pan = null; return; }
     if (TM.draw && TM.draw.onDown(this, x, y, e)) { this._dragging = 'tool'; return; }
     this._pan = { x0: x, s0: this.view.start };
     this._dragging = 'pan';
@@ -3042,7 +3085,9 @@ ChartPanel.prototype._volProfile = function (ctx, rd, pal, ind) {
    Non-repainting: uses closed candles only.
    ============================================================ */
 TM.smc = {
-  cfg: TM.store.get('smcCfg', { bos: true, ob: true, fvg: true, sweep: true, eqh: true, pd: false, sr: true, zigzag: true, supply: true }),
+  /* fewer drawing layers by default on phones (saved choices still win) */
+  cfg: TM.store.get('smcCfg', Object.assign({ bos: true, ob: true, fvg: true, sweep: true, eqh: true, pd: false, sr: true, zigzag: true, supply: true },
+    Math.min(innerWidth, innerHeight) <= 640 ? { fvg: false, eqh: false, zigzag: false } : {})),
   setCfg(k, v) { TM.smc.cfg[k] = v; TM.store.set('smcCfg', TM.smc.cfg); TM.bus.emit('smcCfg'); },
 
   compute(panel) {
@@ -3556,7 +3601,7 @@ TM.signals = {
     } else {
       prevLive.score = sc.score; prevLive.factors = sc.factors;
     }
-    TM.bus.emit('signals', panel);
+    if (!panel.silent) TM.bus.emit('signals', panel);
   },
 
   all(panel) { return panel.liveSignal ? panel.signals.concat([panel.liveSignal]) : panel.signals.slice(); }
@@ -5454,13 +5499,14 @@ TM.alerts = {
         return { hit: near, desc: 'near S/R level' };
       }
       case 'signal': {
-        /* fires when a new confirmed signal exists after lastSeen */
-        const sigs = this._panelSignals(a);
-        if (!sigs.length) return { hit: false };
-        const lastSig = sigs[sigs.length - 1];
-        const seen = this._state[a.id + ':sigseen'] || 0;
-        this._state[a.id + ':sigseen'] = lastSig.t;
-        return { hit: seen !== 0 && lastSig.t > seen && lastSig.t > (a.lastFired || 0), desc: (lastSig.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + TM.fmt.price(lastSig.price, 4) };
+        /* computed from the alert's own series, so the chart does not need to be open.
+           a.seenT = bar time of the last signal already handled (persisted). */
+        if (a.seenT == null) { a.seenT = last.t - 1; this.save(); }
+        const sigs = this._seriesSignals(a, candles);
+        const fresh = sigs.filter(z => z.t > a.seenT);
+        if (!fresh.length) return { hit: false };
+        const z = fresh[fresh.length - 1];
+        return { hit: true, seenT: z.t, desc: (z.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + TM.fmt.price(z.price, SYM_MAP[a.sym].digits) + ' · SL ' + TM.fmt.price(z.sl, SYM_MAP[a.sym].digits) + ' · TP1 ' + TM.fmt.price(z.tp1, SYM_MAP[a.sym].digits) };
       }
       case 'script': {
         const panel = TM.charts && TM.charts.panels.find(p => p.symbol === a.sym && p.tf === a.tf);
@@ -5471,14 +5517,24 @@ TM.alerts = {
       default: return { hit: false };
     }
   },
-  _panelSignals(a) {
-    const panel = TM.charts && TM.charts.panels.find(p => p.symbol === a.sym && p.tf === a.tf);
-    if (panel && panel.signals.length) return panel.signals;
-    return [];
+  _sigCache: {},
+  _seriesSignals(a, candles) {
+    const key = candles.length + '|' + candles[candles.length - 1].t;
+    const c = this._sigCache[a.id];
+    if (c && c.key === key) return c.list;
+    const P = { data: candles, symbol: a.sym, tf: a.tf, type: 'candles', meta: SYM_MAP[a.sym], rev: 0, signals: [], silent: true };
+    TM.signals.computePanel(P, true);
+    this._sigCache[a.id] = { key, list: P.signals };
+    return P.signals;
   },
 
   checkAll: async function () {
-    if (document.hidden) return;
+    /* keeps running while the app is in the background; one pass at a time */
+    if (this._busy) return;
+    this._busy = true;
+    try { await this._checkList(); } finally { this._busy = false; }
+  },
+  async _checkList() {
     for (const a of this.list) {
       if (a.active === false) continue;
       const st = this._state[a.id] || (this._state[a.id] = { armed: true });
@@ -5487,11 +5543,14 @@ TM.alerts = {
       let res;
       try { res = await this.evaluate(a); } catch (e) { continue; }
       if (!res) continue;
-      if (res.hit && st.armed) {
+      /* signal alerts de-duplicate by bar time, the others by re-arming */
+      if (res.hit && (st.armed || a.type === 'signal')) {
         st.armed = false;
+        if (res.seenT != null) a.seenT = res.seenT;
         a.lastFired = Date.now();
         this.save();
-        this.fire(a, res.desc);
+        const ser = TM.data._seriesCache.get(a.sym + '|' + a.tf);
+        this.fire(a, res.desc + (ser && ser.mode === 'demo' ? ' · ' + TM.t('demo_tag') : ''));
       } else if (!res.hit) {
         st.armed = true;
       }
@@ -5506,20 +5565,34 @@ TM.alerts = {
     TM.store.set('notifs', this.notifs);
     TM.bus.emit('notifs');
     TM.log('[alert] fired: ' + this.describe(a) + ' — ' + desc, 'warn');
-    if (a.channels && a.channels.browser && 'Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(title, { body: desc || '', tag: a.id }); } catch (e) {}
-    }
+    if (a.channels && a.channels.browser) this.notify(title, desc || '', a.id + ':' + Date.now());
   },
-  requestBrowser() {
-    if (!('Notification' in window)) { TM.toast('Browser notifications unsupported', 'warn'); return; }
-    Notification.requestPermission().then(p => {
-      TM.toast(p === 'granted' ? TM.t('notif_browser_on') : TM.t('notif_browser_denied'), p === 'granted' ? 'ok' : 'warn');
-    });
+  /* Android browsers only allow notifications through the service worker */
+  async notify(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+    const opts = { body, tag, icon: 'icon-192.png', badge: 'icon-192.png' };
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg && reg.active) await reg.showNotification(title, opts);
+      else new Notification(title, opts);
+      return true;
+    } catch (e) { TM.log('[alert] notification failed: ' + e.message, 'warn'); return false; }
+  },
+  async requestBrowser() {
+    if (!('Notification' in window)) { TM.toast(TM.pwa.isIOS() ? TM.t('install_ios') : TM.t('notif_failed'), 'warn', 8000); return false; }
+    const p = await Notification.requestPermission();
+    TM.toast(p === 'granted' ? TM.t('notif_browser_on') : TM.t('notif_browser_denied'), p === 'granted' ? 'ok' : 'warn');
+    return p === 'granted';
+  },
+  async test() {
+    if (!(await this.requestBrowser())) return;
+    if (!(await this.notify('TRADEMASTER PRO', TM.t('notif_test_body'), 'test'))) TM.toast(TM.t('notif_failed'), 'warn');
   },
   start() {
     if (this._timer) return;
     this._timer = setInterval(() => this.checkAll(), 4000);
     TM.bus.on('barclose', () => this.checkAll());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.checkAll(); });
   }
 };
 
@@ -5540,7 +5613,7 @@ TM.ui.alertModal = function (preset) {
     TM.el('input', { type: 'checkbox', checked: on, disabled: req ? 'disabled' : null }),
     TM.el('span', { class: 'sw' }), TM.el('span', { text: label }), req ? TM.el('span', { class: 'tag-req', text: 'BACKEND' }) : null);
   const channels = TM.el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
-    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), false), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
+    chk(TM.t('ch_app'), true), chk(TM.t('ch_browser'), true), chk(TM.t('ch_email'), false, true), chk(TM.t('ch_telegram'), false, true));
 
   const renderParams = () => {
     pWrap.innerHTML = '';
@@ -5576,6 +5649,7 @@ TM.ui.alertModal = function (preset) {
     if (t === 'volume_above') params.mult = +TM.$('#al-mult', body).value;
     if (t === 'script') params.title = (TM.charts.active() && TM.charts.active()._scriptConds && TM.charts.active()._scriptConds[0]) ? TM.charts.active()._scriptConds[0].title : 'condition';
     const ch = TM.$$('.switch-row input', body).map(i => i.checked);
+    if (ch[1] && 'Notification' in window && Notification.permission === 'default') TM.alerts.requestBrowser();
     TM.alerts.add({ sym, tf, type: t, params, cooldown: +TM.$('#al-cd', body).value || 5, note: note.value, channels: { app: ch[0], browser: ch[1] }, active: true });
     TM.ui.sidebar.renderAlerts();
     md.close();
@@ -6798,6 +6872,8 @@ TM.app = {
       const el = document.documentElement;
       if (!document.fullscreenElement) el.requestFullscreen && el.requestFullscreen(); else document.exitFullscreen && document.exitFullscreen();
     });
+    TM.$('#btn-more').addEventListener('click', (e) => this.moreMenu(e.currentTarget));
+    TM.pwa.init();
     TM.$('#btn-toggle-side').addEventListener('click', () => TM.$('#sidebar').classList.toggle('open'));
     TM.$('#btn-toggle-toolbar').addEventListener('click', () => {
       const t = TM.$('#toolbar');
@@ -6805,11 +6881,34 @@ TM.app = {
     });
   },
 
+  moreMenu(anchor) {
+    const press = (id) => () => setTimeout(() => TM.$('#' + id).click(), 0);
+    const item = (label, id, icon) => ({ label, icon, onClick: press(id) });
+    TM.menu([
+      item(TM.t('alerts'), 'btn-alerts', 'bell'),
+      item(TM.$('#type-label').textContent, 'type-btn'),
+      item(TM.t('smc'), 'btn-smc'),
+      item(TM.t('ai_analyst'), 'btn-analyst'),
+      item(TM.t('layout'), 'layout-btn'),
+      'sep',
+      item(TM.t('save'), 'btn-save-ws', 'save'),
+      item('PNG', 'btn-snap', 'download'),
+      item(TM.t('share_url'), 'btn-share', 'link'),
+      item('Theme', 'btn-theme'),
+      item('AR / EN', 'btn-lang'),
+      'sep',
+      { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
+      { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
+    ], anchor, { alignEnd: true });
+  },
+
   profileMenu(anchor) {
     TM.menu([
       { header: 'TRADEMASTER PRO v' + TM.version },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() },
-      { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.requestBrowser() },
+      { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
+      { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -6925,7 +7024,7 @@ TM.selftest = {
     return ok;
   },
   results: [],
-  run(showModal) {
+  async run(showModal) {
     this.results = [];
     const A = (n, c, d) => this.assert(n, c, d);
     const math = TM.ind.math;
@@ -7044,6 +7143,22 @@ TM.selftest = {
         A('Legend escapes script titles and colors', P.lgRows.querySelector('.xss-probe') === null);
         P.indicators.pop(); P._indCache.delete(id); P._legend();
       }
+    }
+    /* 16e signal alerts: fire once per new confirmed signal, from the alert's own series */
+    {
+      const sg = whole.signals.filter(z => z.i >= 200 && z.i < walk.length - 3)[0];
+      const keep = TM.data.getSeries;
+      const al = { id: 'selftest-sig', sym: 'BTCUSDT', tf: '15m', type: 'signal', params: {}, active: true };
+      let ok = false;
+      try {
+        const feed = (n) => { TM.data.getSeries = async () => ({ candles: walk.slice(0, n), mode: 'live', srcTag: 'binance' }); };
+        feed(sg.i + 1); const r0 = await TM.alerts.evaluate(al);
+        feed(sg.i + 2); const r1 = await TM.alerts.evaluate(al);
+        al.seenT = r1.seenT; const r2 = await TM.alerts.evaluate(al);
+        ok = !r0.hit && r1.hit && r1.seenT === sg.t && !r2.hit;
+      } catch (e) { ok = false; }
+      TM.data.getSeries = keep; delete TM.alerts._sigCache[al.id];
+      A('Signal alert fires once per new signal', ok);
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
@@ -7165,6 +7280,24 @@ TM.selftest = {
       }
       return { pass, total: this.results.length };
     });
+  }
+};
+
+/* ---------- installable app (PWA) ---------- */
+TM.pwa = {
+  _prompt: null,
+  isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); },
+  installed() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; },
+  init() {
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); this._prompt = e; });
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      navigator.serviceWorker.register('sw.js').catch((e) => TM.log('[pwa] ' + e.message, 'warn'));
+    }
+  },
+  async install() {
+    if (this.installed()) return TM.toast(TM.t('install_done'), 'ok');
+    if (this._prompt) { this._prompt.prompt(); await this._prompt.userChoice; this._prompt = null; return; }
+    TM.toast(TM.t(this.isIOS() ? 'install_ios' : 'install_other'), 'info', 9000);
   }
 };
 
@@ -7355,7 +7488,7 @@ TM.poscalc = {
 
 /* ---------------- candlestick pattern layer ---------------- */
 TM.patterns = {
-  cfg: TM.store.get('patCfg', { on: true, engulf: true, pin: true, star: true, doji: false, inside: false }),
+  cfg: TM.store.get('patCfg', { on: Math.min(innerWidth, innerHeight) > 640, engulf: true, pin: true, star: true, doji: false, inside: false }),
   setCfg(k, v) { TM.patterns.cfg[k] = v; TM.store.set('patCfg', TM.patterns.cfg); TM.charts.each(p => p.invalidate()); },
 
   /* kinds: BENG/SENG engulfing · HAMMER/SSTAR pin bar · DOJI · MSTAR/ESTAR star · INSIDE.
