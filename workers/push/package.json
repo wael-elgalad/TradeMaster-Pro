@@ -5,8 +5,8 @@
   "scripts": {
     "build-engine": "node scripts/build-engine.mjs",
     "gen-vapid": "node scripts/gen-vapid.mjs",
-    "test": "node test/run.mjs",
-    "deploy": "wrangler deploy"
+    "test": "npm run build-engine && node test/run.mjs && node test/sigstats.test.mjs && node test/siglog.test.mjs",
+    "deploy": "npm run build-engine && wrangler deploy"
   },
   "devDependencies": {
     "acorn": "^8.14.0",
