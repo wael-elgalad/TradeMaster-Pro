@@ -13,7 +13,8 @@
       root.classList.add('bt-pane');
       const stratSel = TM.el('select', { id: 'bt-strategy', style: 'min-width:170px' },
         Object.entries(TM.bt.BUILTIN).map(([k, v]) => TM.el('option', { value: k, text: v.name })),
-        TM.el('option', { value: 'script', text: 'TradeScript editor strategy' }));
+        TM.el('option', { value: 'script', text: 'TradeScript editor strategy' }),
+        TM.el('option', { value: 'signals', text: TM.t('sg_mode') }));
       this.params = TM.el('span', { id: 'bt-params', style: 'display:inline-flex;gap:8px;align-items:center' });
       const field = (label, id, val, w) => TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' },
         TM.el('span', { text: label }), TM.el('input', { id, type: 'number', value: val, step: 'any', style: 'width:' + (w || 78) + 'px;height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 8px;color:var(--text)' }));
@@ -22,6 +23,7 @@
       const bar = TM.el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px' },
         TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: TM.t('strategy_sel') }), stratSel),
         this.params,
+        TM.el('span', { id: 'bt-std', style: 'display:contents' },
         field(TM.t('initial_capital'), 'bt-capital', 10000, 88),
         field(TM.t('commission'), 'bt-commission', 0.05, 62),
         field(TM.t('slippage'), 'bt-slippage', 0.02, 62),
@@ -33,7 +35,7 @@
         field(TM.t('tp_rr'), 'bt-tp', 2, 56),
         field(TM.t('trailing') + ' %', 'bt-trail', 0, 56),
         TM.el('button', { class: 'btn primary sm', html: TM.icon('play', 13) + ' ' + TM.t('run_backtest'), onclick: () => this.runSel() }),
-        TM.el('button', { class: 'btn ghost sm', html: TM.icon('flask', 13) + ' Optimize', onclick: () => this.optimize() })
+        TM.el('button', { class: 'btn ghost sm', html: TM.icon('flask', 13) + ' Optimize', onclick: () => this.optimize() }))
       );
       stratSel.addEventListener('change', () => this.renderParams());
       this.results = TM.el('div', { id: 'bt-results' });
@@ -44,6 +46,10 @@
     renderParams() {
       const sel = TM.$('#bt-strategy');
       this.params.innerHTML = '';
+      const sig = sel.value === 'signals';
+      TM.$('#bt-std').style.display = sig ? 'none' : 'contents';
+      this.params.style.flexBasis = sig ? '100%' : '';
+      if (sig) { TM.sigtest.controls(this.params, this.results); return; }
       if (sel.value === 'script') {
         this.params.appendChild(TM.el('span', { class: 'hint', text: 'Uses the strategy currently loaded in the TradeScript editor tab.' }));
         return;
@@ -58,6 +64,7 @@
       const panel = TM.charts && TM.charts.active();
       if (!panel || !panel.data.length) { TM.toast(TM.t('no_data'), 'warn'); return; }
       const sel = TM.$('#bt-strategy').value;
+      if (sel === 'signals') { TM.sigtest.runChart(this.results); return; }
       let strat;
       if (sel === 'script') {
         const { ast, errs } = TM.script.compile(TM.$('.ed-input') ? TM.$('.ed-input').value : '');

@@ -90,6 +90,7 @@ TM.app = {
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
+      { label: TM.t('lg_title'), icon: 'flask', onClick: () => TM.ui.siglog.open() },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
     ], anchor, { alignEnd: true });
   },
@@ -101,6 +102,7 @@ TM.app = {
       { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
+      { label: TM.t('lg_title'), icon: 'flask', onClick: () => TM.ui.siglog.open() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -360,6 +362,24 @@ TM.selftest = {
       const out = TM.push.buildAlerts().filter(x => x.id.indexOf('selftest-') === 0);
       TM.alerts.list = TM.alerts.list.filter(x => x.id.indexOf('selftest-') !== 0);
       A('Push sync payload', out.length === 1 && out[0].id === 'selftest-push' && out[0].meta.src === 'binance' && out[0].cooldown === 7 && /BTCUSDT/.test(out[0].label));
+    }
+    /* 16g signal back-test: engine → trades → statistics, and its screens */
+    {
+      const an = TM.sigtest.analyze(walk, 'BTCUSDT', '15m', { hist: 600 });
+      const direct = TM.sigstats.simulate(walk, TM.sigstats.signalsFull({ data: walk, symbol: 'BTCUSDT', tf: '15m', type: 'candles', meta: { digits: 8 }, rev: 0, signals: [], silent: true }), TM.sigtest.defaults());
+      A('Signal back-test trades the engine signals', an.summary.n > 0 && an.summary.n === direct.trades.length && an.signals > 0);
+      A('Signal back-test trades never overlap', an.trades.every((t, i) => i === 0 || t.jEntry >= an.trades[i - 1].jExit));
+      A('Out-of-sample split only with enough trades', (an.summary.n >= 20) === !!an.split);
+      const view = TM.el('div'); TM.sigtest.showDetail(view, an);
+      A('Back-test screen renders', !!view.querySelector('.stat-grid') && !!view.querySelector('.tbl'));
+      const ctl = TM.el('div'); TM.sigtest.controls(ctl, TM.el('div'));
+      A('Back-test controls render', !!ctl.querySelector('#sg-target') && ctl.querySelectorAll('.chip').length === TM.sigtest.TFS.length);
+      const keys = Object.keys(I18N.en).filter(k => /^(sg|lg)_/.test(k));
+      A('Back-test texts exist in both languages', keys.length > 40 && keys.every(k => I18N.ar[k] && I18N.ar[k] !== I18N.en[k]), keys.filter(k => !I18N.ar[k]).join());
+      A('Every verdict has a text', ['insufficient', 'inconclusive', 'positive', 'negative'].every(v => I18N.en['sg_v_' + v] && I18N.ar['sg_v_' + v]));
+      const rep = TM.el('div');
+      TM.ui.siglog.render(rep, { now: 1, watch: { pairs: [{ sym: 'BTCUSDT', tf: '15m' }], since: 1700000000000 }, total: an.summary, pairs: [{ sym: 'BTCUSDT', tf: '15m', n: an.summary.n, open: 1, pending: 0, summary: an.summary }], recent: an.trades.slice(-3).map(t => ({ sym: 'BTCUSDT', tf: '15m', t: t.t, dir: t.dir, score: t.score, r: t.r, reason: t.reason, st: 'closed' })) });
+      A('Live-record screen renders', rep.querySelectorAll('.tbl').length === 2 && !!rep.querySelector('.stat-grid'));
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
