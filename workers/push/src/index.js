@@ -10,9 +10,12 @@
      POST /sync          → save subscription + alerts  (X-TM-Key)
      POST /unsubscribe   → delete subscription          (X-TM-Key)
      POST /test          → send a test notification     (X-TM-Key)
+     GET  /siglog        → live signal record + statistics (X-TM-Key)
+     POST /siglog/watch  → choose the pairs to record       (X-TM-Key)
    ============================================================ */
 import { sendPush, b64u } from './webpush.js';
 import { evaluate, fetchSeries, supported } from './alerts.js';
+import { setWatch, runSigLog, report } from './siglog.js';
 
 const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com|push\.apple\.com)\//i;
 const MAX_SUBS = 5, MAX_ALERTS = 40, MAX_SERIES = 25;
@@ -58,6 +61,10 @@ export async function handleRequest(request, env) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (url.pathname === '/health') return json({ ok: true }, 200, cors);
   if (url.pathname === '/vapid') return json({ key: env.VAPID_PUBLIC || null }, 200, cors);
+  if (url.pathname === '/siglog' && request.method === 'GET') {
+    if (!(await authed(request, env))) return json({ error: 'unauthorized' }, 401, cors);
+    return json(await report(env), 200, cors);
+  }
   if (request.method !== 'POST') return json({ error: 'not found' }, 404, cors);
   if (!(await authed(request, env))) return json({ error: 'unauthorized' }, 401, cors);
   let body; try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400, cors); }
@@ -79,6 +86,10 @@ export async function handleRequest(request, env) {
     await env.SUBS.put(key, JSON.stringify({ sub: { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } }, alerts, state, sens, updated: Date.now() }));
     return json({ ok: true, count: alerts.length, unsupported: alerts.filter((a) => a.active && !supported(a)).map((a) => a.id) }, 200, cors);
   }
+  if (url.pathname === '/siglog/watch') {
+    const r = await setWatch(env, Array.isArray(body.pairs) ? body.pairs : []);
+    return json(r, r.error ? 400 : 200, cors);
+  }
   if (url.pathname === '/unsubscribe') {
     if (body.endpoint) await env.SUBS.delete(await subKey(body.endpoint));
     return json({ ok: true }, 200, cors);
@@ -94,9 +105,11 @@ export async function handleRequest(request, env) {
 
 /* ---------------- cron: runs every minute ---------------- */
 export async function runCron(env, now = Date.now()) {
-  const keys = (await env.SUBS.list({ prefix: 's:' })).keys.map((k) => k.name);
+  /* Cloudflare's free plan allows 50 subrequests (KV + fetch) per run: count them */
+  const meter = { n: 0, max: +env.SUBREQUEST_BUDGET || 45 };
+  const keys = (await env.SUBS.list({ prefix: 's:' })).keys.map((k) => k.name); meter.n++;
   const recs = [];
-  for (const name of keys) { const v = await env.SUBS.get(name, 'json'); if (v) recs.push({ name, v }); }
+  for (const name of keys) { const v = await env.SUBS.get(name, 'json'); meter.n++; if (v) recs.push({ name, v }); }
 
   const want = new Map();
   for (const { v } of recs) for (const a of v.alerts) {
@@ -108,6 +121,7 @@ export async function runCron(env, now = Date.now()) {
   const series = new Map();
   await Promise.all([...want.keys()].slice(0, MAX_SERIES).map(async (k) => {
     const [sym, tf] = k.split('|');
+    meter.n++;
     try { series.set(k, await fetchSeries(sym, tf)); } catch (e) { console.log('series ' + k + ': ' + e.message); }
   }));
 
@@ -126,15 +140,19 @@ export async function runCron(env, now = Date.now()) {
       if (res.hit && (st.armed || a.type === 'signal')) {
         const before = { ...st };
         st.armed = false; st.lastFired = now; if (res.seenT != null) st.seenT = res.seenT; dirty = true; stats.fired++;
+        meter.n++;
         const r = await sendPush(v.sub, { title: a.label || a.sym + ' ' + a.type, body: res.desc + (a.note ? ' — ' + a.note : ''), tag: a.id, url: './', t: now }, env).catch((e) => ({ ok: false, status: 0, err: e.message }));
         if (r.ok) stats.sent++;
         else { console.log('push failed ' + r.status + ' ' + (r.err || '')); if (!r.gone) { Object.assign(st, before); stats.fired--; } } /* transient failure: try again next minute */
         if (r.gone) { dead = true; break; }
       } else if (!res.hit && !st.armed) { st.armed = true; dirty = true; }
     }
-    if (dead) { await env.SUBS.delete(name); stats.removed++; }
-    else if (dirty) await env.SUBS.put(name, JSON.stringify(v));
+    if (dead) { await env.SUBS.delete(name); stats.removed++; meter.n++; }
+    else if (dirty) { await env.SUBS.put(name, JSON.stringify(v)); meter.n++; }
   }
+  /* live signal record: never lets a problem here affect the alerts above */
+  try { stats.siglog = await runSigLog(env, now, meter, fetchSeries); } catch (e) { console.log('siglog: ' + e.message); }
+  stats.subrequests = meter.n;
   return stats;
 }
 

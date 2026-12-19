@@ -1,0 +1,109 @@
+/* ============================================================
+   Live signal record.
+   Every confirmed BUY/SELL signal on the watchlist is recorded the
+   moment it appears and then traded by the SAME code the app's
+   backtest uses (TM.sigstats), one candle at a time. After a few
+   weeks this is out-of-sample evidence, not a replay of the past.
+
+   KV layout (same namespace as the push subscriptions):
+     w                    { pairs:[{sym,tf}], since }
+     l:<SYM>:<TF>         { sym, tf, since, lastT, signals:[record] }
+   ============================================================ */
+import { TM } from './engine.generated.js';
+
+export const SIG_TFS = ['5m', '15m', '30m', '1h', '2h', '4h', '1d'];
+export const MAX_PAIRS = 10;
+const KEEP = 400;                 // records kept per pair
+const DUE_WINDOW = 150000;        // look again for 2.5 min after a candle closes (idempotent)
+
+export const validPair = (p) => !!p && typeof p.sym === 'string' && /^[A-Z0-9]{5,20}$/.test(p.sym) && SIG_TFS.includes(p.tf);
+const logKey = (p) => 'l:' + p.sym + ':' + p.tf;
+
+export async function getWatch(env) { return (await env.SUBS.get('w', 'json')) || { pairs: [], since: null }; }
+
+export async function setWatch(env, pairs, now = Date.now()) {
+  const seen = new Set(), clean = [];
+  for (const p of pairs) { if (!validPair(p)) return { error: 'bad pair: ' + JSON.stringify(p) }; const k = logKey(p); if (!seen.has(k)) { seen.add(k); clean.push({ sym: p.sym, tf: p.tf }); } }
+  if (clean.length > MAX_PAIRS) return { error: 'at most ' + MAX_PAIRS + ' pairs' };
+  const old = await getWatch(env);
+  const w = { pairs: clean, since: old.since || now };
+  await env.SUBS.put('w', JSON.stringify(w));
+  return { ok: true, watch: w };
+}
+
+/* a candle of this timeframe closed within the last couple of minutes */
+export const due = (tf, now) => (now % TM.TF_MS[tf]) < DUE_WINDOW;
+
+const toSignal = (r) => ({ t: r.t, dir: r.dir, sl: r.sl, tp1: r.tp1, tp2: r.tp2, tp3: r.tp3, score: r.score });
+const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strength, price: z.price, sl: z.sl, tp1: z.tp1, tp2: z.tp2, tp3: z.tp3, st: 'pending' });
+
+/* one pair: record new signals, advance the state of the open ones. Returns true when the log changed. */
+export async function processPair(env, pair, now, fetchSeries, meter) {
+  const tfMs = TM.TF_MS[pair.tf], key = logKey(pair);
+  const old = await env.SUBS.get(key, 'json'); meter.n++;
+  const candles = await fetchSeries(pair.sym, pair.tf); meter.n++;
+  if (candles.length < 120) return false;
+  const closed = candles.filter((k) => k.t + tfMs <= now);
+  const P = { data: candles, symbol: pair.sym, tf: pair.tf, type: 'candles', meta: { digits: 8 }, rev: 0, signals: [], silent: true };
+  const found = TM.sigstats.signalsFull(P);            // confirmed signals, the forming candle excluded
+
+  const log = old ? JSON.parse(JSON.stringify(old)) : { sym: pair.sym, tf: pair.tf, since: now, lastT: found.length ? found[found.length - 1].t : 0, signals: [] };
+  if (old) for (const z of found) if (z.t > log.lastT) { log.signals.push(record(z)); log.lastT = z.t; }
+
+  /* trade every record that can still be seen in the candle window, exactly like the backtest does */
+  const win = log.signals.filter((r) => r.t >= candles[0].t);
+  const sim = TM.sigstats.simulate(closed, win.map(toSignal), {});
+  const byT = new Map(sim.trades.map((t) => [t.t, t]));
+  const openT = sim.open ? win.find((r) => !byT.has(r.t) && r.st !== 'closed' && r.st !== 'skip') : null;
+  for (const r of win) {
+    if (r.st === 'closed' || r.st === 'skip' || r.st === 'lost') continue;
+    const t = byT.get(r.t);
+    if (t) Object.assign(r, { st: 'closed', r: +t.r.toFixed(4), rg: +t.rGross.toFixed(4), reason: t.reason, bars: t.bars, tE: t.tEntry, tX: t.tExit, entry: t.entry });
+    else {
+      const idx = closed.findIndex((k) => k.t === r.t);
+      if (idx >= 0 && idx + 1 >= closed.length) r.st = 'pending';          // entry candle still forming
+      else if (sim.open && openT && openT.t === r.t) r.st = 'open';
+      else r.st = r.st === 'open' ? 'open' : 'skip';                        // overlapped by another position
+    }
+  }
+  for (const r of log.signals) if (r.t < candles[0].t && r.st !== 'closed' && r.st !== 'skip') r.st = 'lost';
+  log.signals = log.signals.slice(-KEEP);
+  log.checked = Math.floor(now / tfMs) * tfMs;
+
+  const changed = !old || JSON.stringify(old.signals) !== JSON.stringify(log.signals) || old.lastT !== log.lastT;
+  if (changed) { await env.SUBS.put(key, JSON.stringify(log)); meter.n++; }
+  return changed;
+}
+
+export async function runSigLog(env, now, meter, fetchSeries) {
+  const w = await getWatch(env); meter.n++;
+  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0 };
+  for (const p of w.pairs) {
+    if (!due(p.tf, now)) continue;
+    if (meter.n + 4 > meter.max) { out.skipped++; continue; }   // keep within the subrequest budget
+    try { if (await processPair(env, p, now, fetchSeries, meter)) out.changed++; out.processed++; }
+    catch (e) { console.log('siglog ' + p.sym + ' ' + p.tf + ': ' + e.message); }
+  }
+  return out;
+}
+
+/* what the app shows */
+export async function report(env, now = Date.now()) {
+  const w = await getWatch(env);
+  const pairs = [], all = [], recent = [];
+  for (const p of w.pairs) {
+    const log = await env.SUBS.get(logKey(p), 'json');
+    if (!log) { pairs.push({ sym: p.sym, tf: p.tf, waiting: true, n: 0, open: 0, pending: 0, skipped: 0, summary: null }); continue; }
+    const closed = log.signals.filter((r) => r.st === 'closed');
+    all.push(...closed.map((r) => ({ ...r, sym: p.sym, tf: p.tf })));
+    for (const r of log.signals.slice(-30)) recent.push({ sym: p.sym, tf: p.tf, ...r });
+    pairs.push({
+      sym: p.sym, tf: p.tf, since: log.since, n: closed.length,
+      open: log.signals.filter((r) => r.st === 'open').length, pending: log.signals.filter((r) => r.st === 'pending').length, skipped: log.signals.filter((r) => r.st === 'skip').length,
+      summary: closed.length ? TM.sigstats.summarize(closed) : null
+    });
+  }
+  all.sort((a, b) => a.tX - b.tX);
+  recent.sort((a, b) => b.t - a.t);
+  return { now, watch: w, pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
+}
