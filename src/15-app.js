@@ -381,6 +381,65 @@ TM.selftest = {
       TM.ui.siglog.render(rep, { now: 1, watch: { pairs: [{ sym: 'BTCUSDT', tf: '15m' }], since: 1700000000000 }, total: an.summary, pairs: [{ sym: 'BTCUSDT', tf: '15m', n: an.summary.n, open: 1, pending: 0, summary: an.summary }], recent: an.trades.slice(-3).map(t => ({ sym: 'BTCUSDT', tf: '15m', t: t.t, dir: t.dir, score: t.score, r: t.r, reason: t.reason, st: 'closed' })) });
       A('Live-record screen renders', rep.querySelectorAll('.tbl').length === 2 && !!rep.querySelector('.stat-grid'));
     }
+    /* 16g TradeScript engine: history, and/or, math on series, pivots, and the LuxAlgo port against a bar-by-bar Pine emulation */
+    {
+      const run = (src, data) => { const x = TM.script.compile(src); if (x.errs.length) return { err: x.errs[0].msg }; const r = TM.script.run(x.ast, data, { tfMin: 15 }); return r.errors.length ? { err: r.errors[0].msg } : r.out; };
+      const mk = (cs) => cs.map((c, i) => ({ t: i * 60000, o: c, h: c + 1, l: c - 1, c, v: 1 }));
+      const o1 = run('indicator("t")\nplot(close[1], title="a")\nflag = close > 2 and close < 6\nplot(iif(flag, 1, 0), title="f")\nplot(abs(close - 4), title="m")', mk([1, 2, 3, 4, 5, 6, 7, 8]));
+      A('TradeScript: x[1] is the previous bar, and/or, abs on series', !o1.err && o1.plots[0].data[0] === null && o1.plots[0].data[3] === 3 && o1.plots[1].data.join() === '0,0,1,1,1,0,0,0' && o1.plots[2].data[0] === 3, o1.err);
+      const o2 = run('indicator("t")\nph = pivothigh(2, 2)\nplot(ph, title="p")\nplot(barssince(ph > 0), title="b")\nplot(valuewhen(ph > 0, ph, 0), title="v")', mk([1, 2, 5, 2, 1, 2, 3, 2, 1]));
+      const J = (a) => JSON.stringify(a);
+      A('TradeScript: pivothigh, barssince, valuewhen', !o2.err && J(o2.plots[0].data) === J([null, null, null, null, 6, null, null, null, 4]) && J(o2.plots[1].data) === J([null, null, null, null, 0, 1, 2, 3, 0]) && J(o2.plots[2].data) === J([null, null, null, null, 6, 6, 6, 6, 4]), o2.err || J(o2.plots.map(p => p.data)));
+      function luxRef(d, len, mult, method, backpaint) {
+        const N = d.length, H = d.map(k => k.h), L = d.map(k => k.l), C = d.map(k => k.c);
+        const tr = d.map((k, i) => i ? Math.max(k.h - k.l, Math.abs(k.h - C[i - 1]), Math.abs(k.l - C[i - 1])) : k.h - k.l);
+        const atr = new Array(N).fill(null); { let a = 0; for (let i = 0; i < N; i++) { if (i < len) { a += tr[i]; if (i === len - 1) { a /= len; atr[i] = a; } } else { a = (a * (len - 1) + tr[i]) / len; atr[i] = a; } } }
+        const win = (f, i) => { if (i < len - 1) return null; const xs = []; for (let j = 0; j < len; j++) xs.push(f(i - j)); return xs; };
+        const sma = (f, i) => { const xs = win(f, i); return xs ? xs.reduce((a, b) => a + b, 0) / len : null; };
+        const stdev = (i) => { const xs = win(j => C[j], i); if (!xs) return null; const m = xs.reduce((a, b) => a + b, 0) / len; return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / len); };
+        /* Pine ta.pivothigh: pivot value = src[R]; a later bar (i<R) above it, or an earlier bar (i>R) at/above it, cancels */
+        const piv = (src, i, hi) => { if (i < 2 * len) return null; const pv = src[i - len]; for (let k = 0; k <= 2 * len; k++) { if (k === len) continue; const w = src[i - k]; if (k < len) { if (hi ? w > pv : w < pv) return null; } else if (hi ? w >= pv : w <= pv) return null; } return pv; };
+        let upper = 0, lower = 0, sph = 0, spl = 0, upos = 0, dnos = 0, firstH = -1, firstL = -1;
+        const out = { upper: [], lower: [], upLine: [], dnLine: [], breakUp: [], breakDn: [], ph: [], pl: [], from: 0 };
+        for (let i = 0; i < N; i++) {
+          const ph = piv(H, i, true), pl = piv(L, i, false);
+          let slope = null;
+          if (method === 0) slope = atr[i] == null ? null : atr[i] / len * mult;
+          else if (method === 1) { const s = stdev(i); slope = s == null ? null : s / len * mult; }
+          else if (i >= len - 1) { const sc = sma(j => C[j] * j, i), s1 = sma(j => C[j], i), sn = sma(j => j, i); const v = sma(j => j * j, i) - sn * sn; slope = Math.abs(sc - s1 * sn) / v / 2 * mult; }
+          if (ph != null) { sph = slope; if (firstH < 0) firstH = i; }
+          if (pl != null) { spl = slope; if (firstL < 0) firstL = i; }
+          upper = ph != null ? ph : upper - sph; lower = pl != null ? pl : lower + spl;
+          const pu = upos, pd = dnos;
+          upos = ph != null ? 0 : (C[i] > upper - sph * len ? 1 : upos);
+          dnos = pl != null ? 0 : (C[i] < lower + spl * len ? 1 : dnos);
+          out.upper.push(upper); out.lower.push(lower); out.ph.push(ph); out.pl.push(pl);
+          out.upLine.push(ph != null ? null : (backpaint ? upper : upper - sph * len));
+          out.dnLine.push(pl != null ? null : (backpaint ? lower : lower + spl * len));
+          out.breakUp.push(i > 0 && upos > pu ? 1 : 0); out.breakDn.push(i > 0 && dnos > pd ? 1 : 0);
+        }
+        out.from = Math.max(firstH, firstL) + 1;
+        return out;
+      }
+
+      let s0 = 4243, px0 = 100, ph0 = 0;
+      const rnd0 = () => (s0 = (s0 * 16807) % 2147483647) / 2147483647;
+      const dd = [];
+      for (let i = 0; i < 900; i++) { ph0 += 0.045; const o = px0, c = o * (1 + (rnd0() - 0.5) * 0.014 + Math.sin(ph0) * 0.0016); dd.push({ t: 1700000000000 + i * 900000, o, c, h: Math.max(o, c) * (1 + rnd0() * 0.004), l: Math.min(o, c) * (1 - rnd0() * 0.004), v: 100 }); px0 = c; }
+      const tplO = TM.script.TEMPLATES.find(t => t.name.indexOf('Trendlines') === 0), tpl = tplO ? tplO.code : '';
+      let bad = tplO ? 0 : 1, breaks = 0, pts = 0;
+      for (const [len, mult, method, bp] of tplO ? [[14, 1, 0, 1], [10, 1.5, 1, 0], [20, 0.8, 2, 1]] : []) {
+        const src = tpl.replace(/defval=14/, 'defval=' + len).replace('"Slope", defval=1', '"Slope", defval=' + mult).replace(/defval=0, min=0, max=2/, 'defval=' + method + ', min=0, max=2').replace(/defval=1, min=0, max=1/, 'defval=' + bp + ', min=0, max=1');
+        const o = run(src, dd), rf = luxRef(dd, len, mult, method, bp === 1);
+        if (o.err) { bad++; continue; }
+        for (let t = rf.from + 1; t < dd.length; t++) {
+          for (const [pv, rv] of [[o.plots[0].data[t], rf.upLine[t]], [o.plots[1].data[t], rf.dnLine[t]]]) { if (rv == null && pv == null) continue; pts++; if (rv == null || pv == null || Math.abs(pv - rv) > 1e-7 * Math.max(1, Math.abs(rv))) bad++; }
+          if (!!o.shapes[0].data[t] !== !!rf.breakUp[t] || !!o.shapes[1].data[t] !== !!rf.breakDn[t]) bad++;
+          breaks += rf.breakUp[t] + rf.breakDn[t];
+        }
+      }
+      A('LuxAlgo trendlines port = bar-by-bar Pine emulation', bad === 0 && breaks > 20 && pts > 1000, bad + ' mismatches, ' + breaks + ' breaks, ' + pts + ' points');
+    }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
     TM.data._seriesCache.set('BTCUSDT|15m', { candles: demo, mode: 'demo', ts: Date.now() });

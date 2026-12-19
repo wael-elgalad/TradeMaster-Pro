@@ -168,12 +168,12 @@ TM.script = (() => {
     function parseExpr() { return parseOr(); }
     function parseOr() {
       let l = parseAnd();
-      while (at('op', 'or') || at('op', '||')) { next(); l = { k: 'or', l, r: parseAnd() }; }
+      while (at('kw', 'or') || at('op', 'or') || at('op', '||')) { next(); l = { k: 'or', l, r: parseAnd() }; }
       return l;
     }
     function parseAnd() {
       let l = parseNot();
-      while (at('op', 'and') || at('op', '&&')) { next(); l = { k: 'and', l, r: parseNot() }; }
+      while (at('kw', 'and') || at('op', 'and') || at('op', '&&')) { next(); l = { k: 'and', l, r: parseNot() }; }
       return l;
     }
     function parseNot() {
@@ -341,6 +341,7 @@ TM.script = (() => {
     glob.set('hl2', new Series(candles.map(k => (k.h + k.l) / 2)));
     glob.set('hlc3', new Series(candles.map(k => (k.h + k.l + k.c) / 3)));
     glob.set('bar_index', new Series(candles.map((_, i) => i)));
+    glob.set('na', Series.const(null, N));
 
     /* header */
     function hdr(kind, args) {
@@ -356,6 +357,12 @@ TM.script = (() => {
     }
     function arrArg(a) { return a && a.expr; }
 
+    const mapMath = (v, f) => isSer(v) ? new Series(v.a.map(x => x == null ? null : f(x))) : f(v);
+    const foldMath = (vals, f) => {
+      if (!vals.some(isSer)) return f(...vals);
+      const ss = vals.map(toSrc);
+      return new Series(Array.from({ length: N }, (_, i) => { const xs = ss.map(q => q.a[i]); return xs.some(x => x == null) ? null : f(...xs); }));
+    };
     const BUILTINS = {
       indicator: (args) => hdr('indicator', args),
       strategy: (args) => hdr('strategy', args),
@@ -417,10 +424,12 @@ TM.script = (() => {
       },
       print: (args) => { const v = evalE(arrArg(args[0])); out.logs.push(isSer(v) ? ('series[' + v.len + '] last=' + fmtV(v.a[v.a.length - 1])) : fmtV(v)); return 0; },
       /* math */
-      abs: (a) => pre.__abs(evalE(a[0].expr)), min: (a) => Math.min(...a.map(x => evalE(x.expr))), max: (a) => Math.max(...a.map(x => evalE(x.expr))),
-      pow: (a) => Math.pow(evalE(a[0].expr), evalE(a[1].expr)), sqrt: (a) => Math.sqrt(evalE(a[0].expr)),
-      floor: (a) => Math.floor(evalE(a[0].expr)), ceil: (a) => Math.ceil(evalE(a[0].expr)), round: (a) => Math.round(evalE(a[0].expr)),
-      log: (a) => Math.log(evalE(a[0].expr)), exp: (a) => Math.exp(evalE(a[0].expr)),
+      /* math: every function works on numbers and on whole series (element-wise, na stays na) */
+      abs: (a) => mapMath(evalE(a[0].expr), Math.abs), sqrt: (a) => mapMath(evalE(a[0].expr), Math.sqrt),
+      floor: (a) => mapMath(evalE(a[0].expr), Math.floor), ceil: (a) => mapMath(evalE(a[0].expr), Math.ceil),
+      round: (a) => mapMath(evalE(a[0].expr), Math.round), log: (a) => mapMath(evalE(a[0].expr), Math.log), exp: (a) => mapMath(evalE(a[0].expr), Math.exp),
+      min: (a) => foldMath(a.map(x => evalE(x.expr)), Math.min), max: (a) => foldMath(a.map(x => evalE(x.expr)), Math.max),
+      pow: (a) => { const x = evalE(a[0].expr), y = evalE(a[1].expr); return (isSer(x) || isSer(y)) ? foldMath([x, y], Math.pow) : Math.pow(x, y); },
       nz: (a) => {
         const v = evalE(a[0].expr), z = a[1] ? evalE(a[1].expr) : 0;
         if (!isSer(v)) return v == null ? z : v;
@@ -474,6 +483,41 @@ TM.script = (() => {
         return 0;
       }
     };
+    /* pivots: pivothigh(left, right) on high / pivotlow(left, right) on low, or pivothigh(src, left, right).
+       The value appears on the bar where the pivot is CONFIRMED (right bars later), exactly like TradingView.
+       Ties: equal values on the left disqualify the bar, equal values on the right do not (first of equals wins). */
+    const pivotOf = (args, isHigh) => {
+      let src, L, R;
+      if (args.length >= 3) { src = toSrc(evalE(args[0].expr)).a; L = Math.round(+evalE(args[1].expr)); R = Math.round(+evalE(args[2].expr)); }
+      else { src = isHigh ? highs : lows; L = Math.round(+evalE(args[0].expr)); R = Math.round(+evalE(args[1].expr)); }
+      if (!(L >= 1 && R >= 1)) throw new TSErr('pivot lookback must be >= 1', 0);
+      const o = new Array(N).fill(null);
+      for (let j = L; j + R < N; j++) {
+        tick();
+        const v = src[j]; if (v == null) continue;
+        let ok = true;
+        for (let k = 1; k <= L && ok; k++) { const w = src[j - k]; if (w == null || (isHigh ? w >= v : w <= v)) ok = false; }
+        for (let k = 1; k <= R && ok; k++) { const w = src[j + k]; if (w == null || (isHigh ? w > v : w < v)) ok = false; }
+        if (ok) o[j + R] = v;
+      }
+      return new Series(o);
+    };
+    BUILTINS.pivothigh = (args) => pivotOf(args, true);
+    BUILTINS.pivotlow = (args) => pivotOf(args, false);
+    /* valuewhen(cond, src, n): value of src on the n-th most recent bar (0 = latest, including this bar) where cond was true */
+    BUILTINS.valuewhen = (args) => {
+      const c = toSrc(evalE(args[0].expr)).a, s = toSrc(evalE(args[1].expr)).a, occ = args[2] ? Math.max(0, Math.round(+evalE(args[2].expr))) : 0;
+      const hits = [], o = new Array(N).fill(null);
+      for (let i = 0; i < N; i++) { tick(); if (truthy(c[i])) hits.push(i); o[i] = hits.length > occ ? s[hits[hits.length - 1 - occ]] : null; }
+      return new Series(o);
+    };
+    /* barssince(cond): bars since cond was last true (0 on that bar), na before the first time */
+    BUILTINS.barssince = (args) => {
+      const c = toSrc(evalE(args[0].expr)).a, o = new Array(N).fill(null);
+      let last = -1;
+      for (let i = 0; i < N; i++) { tick(); if (truthy(c[i])) last = i; o[i] = last >= 0 ? i - last : null; }
+      return new Series(o);
+    };
     BUILTINS.iif = (args) => {
       const c = evalE(args[0].expr), A = evalE(args[1].expr), B = evalE(args[2].expr);
       if (!isSer(c)) return truthy(c) ? A : B;
@@ -511,7 +555,7 @@ TM.script = (() => {
           const kk = Math.round(+k);
           if (kk < 0) throw new TSErr('History offset must be >= 0 (e.g. close[1])', e.line);
           if (kk > v.len) return Series.const(null, v.len);
-          return new Series(v.a.slice(0, v.len - kk).concat(new Array(kk).fill(null)));
+          return new Series(new Array(kk).fill(null).concat(v.a.slice(0, v.len - kk)));   /* x[k] = the value k bars ago */
         }
         case 'call': {
           const name = e.callee.k === 'id' ? e.callee.name : null;
@@ -685,6 +729,68 @@ hline(30)
 
 strategy.entry("Long", "long", when=buy)
 strategy.close("Long", when=sell)
+` },
+    { name: 'Trendlines with Breaks (LuxAlgo port)', code:
+`// Trendlines with Breaks — TradeScript port
+// Original Pine Script v5 indicator: "Trendlines with Breaks [LuxAlgo]" © LuxAlgo
+// Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+// This port is a derivative work: keep this notice, use it non-commercially, share alike.
+//
+// Pine keeps state from bar to bar (var / :=). TradeScript works on whole series, so the
+// recurrence  upper := ph ? ph : upper - slope_ph  is written in closed form:
+//   upper = (price of last pivot high) - (slope at that pivot) * (bars since that pivot)
+// using pivothigh / pivotlow / valuewhen / barssince.
+indicator("Trendlines with Breaks [LuxAlgo port]", overlay=true)
+
+len = input("Swing detection lookback", defval=14, min=2, max=100)
+mult = input("Slope", defval=1, min=0)
+method = input("Slope method (0=ATR, 1=Stdev, 2=Linreg)", defval=0, min=0, max=2)
+backpaint = input("Backpainting (1=on, 0=off)", defval=1, min=0, max=1)
+
+n = bar_index
+ph = pivothigh(len, len)
+pl = pivotlow(len, len)
+newHigh = ph > 0
+newLow = pl > 0
+
+// slope per bar, chosen by method
+slopeAtr = atr(len) / len * mult
+slopeStd = stdev(close, len) / len * mult
+varN = (len * len - 1) / 12
+slopeLin = abs(sma(close * n, len) - sma(close, len) * sma(n, len)) / varN / 2 * mult
+slope = iif(method == 0, slopeAtr, iif(method == 1, slopeStd, slopeLin))
+
+// state at the most recent pivot
+slopeH = valuewhen(newHigh, slope, 0)
+slopeL = valuewhen(newLow, slope, 0)
+pivotH = valuewhen(newHigh, ph, 0)
+pivotL = valuewhen(newLow, pl, 0)
+ageH = barssince(newHigh)
+ageL = barssince(newLow)
+
+upper = pivotH - slopeH * ageH
+lower = pivotL + slopeL * ageL
+
+// breakouts: price closes beyond the projected line, until the next pivot resets it
+upHit = close > upper - slopeH * len and not newHigh
+dnHit = close < lower + slopeL * len and not newLow
+upos = iif(ageH >= 0, iif(barssince(upHit) < ageH, 1, 0), 0)
+dnos = iif(ageL >= 0, iif(barssince(dnHit) < ageL, 1, 0), 0)
+breakUp = upos > upos[1]
+breakDn = dnos > dnos[1]
+
+// plots (backpainting shifts the lines back by len bars, like the original)
+shift = iif(backpaint == 1, len, 0)
+upLine = iif(backpaint == 1, upper, upper - slopeH * len)
+dnLine = iif(backpaint == 1, lower, lower + slopeL * len)
+plot(iif(newHigh, na, upLine), title="Upper", color="teal", offset=-shift)
+plot(iif(newLow, na, dnLine), title="Lower", color="red", offset=-shift)
+
+plotshape(breakUp, "Upper Break", style=labelup, color="teal", text="B")
+plotshape(breakDn, "Lower Break", style=labeldown, color="red", text="B")
+
+alertcondition(breakUp, title="Upward Breakout", message="Price broke the down-trendline upward")
+alertcondition(breakDn, title="Downward Breakout", message="Price broke the up-trendline downward")
 ` },
     { name: 'ATR trailing bands', code:
 `// TradeScript — ATR bands around price
