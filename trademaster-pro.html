@@ -371,6 +371,10 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
   .lg-main .lg-src{display:block;width:max-content;max-width:100%;margin:1px 0 2px 0;font-size:9px}
   .tool-btn{flex:none}
   .bt-tabs{overflow-x:auto;scrollbar-width:none}
+  #bt-tester.bt-pane{flex-direction:column;overflow-y:auto}
+  #bt-tester.bt-pane>div{width:100%;max-width:none}
+  #bt-results{min-width:0;overflow-x:auto}
+  .stat-grid{grid-template-columns:repeat(2,1fr)}
   .bt-tab{flex:none;white-space:nowrap}
   .cp-legend,[dir="rtl"] .cp-legend{max-width:calc(100% - 96px)}
   .lg-main{font-size:11px}
@@ -5193,6 +5197,382 @@ TM.bt = {
   }
 };
 /* ============================================================
+   TRADEMASTER PRO — sigstats.js
+   Signal statistics. Trades every BUY/SELL signal the engine
+   produces and reports win rate, average R, profit factor, drawdown
+   and an honest verdict. Pure functions (no DOM): the push Worker
+   bundles this same code to keep its live signal record.
+
+   Rules (all deliberately pessimistic):
+   · entry at the OPEN of the candle after the signal, plus slippage
+   · stop checked before targets inside a candle
+   · fees on both sides, slippage on every market-type exit
+   · one position at a time; an opposite signal closes it ("flip")
+   · results are in R: 1R = distance from entry to stop
+   ============================================================ */
+TM.sigstats = {
+  DEFAULTS: { target: 'ladder', maxBars: 100, feePct: 0.05, slipPct: 0.02, flipExit: true, minScore: 0 },
+  _opts(o) { return Object.assign({}, this.DEFAULTS, o || {}); },
+
+  _find(candles, z) {
+    if (z.i != null && candles[z.i] && candles[z.i].t === z.t) return z.i;
+    for (let i = candles.length - 1; i >= 0; i--) { if (candles[i].t === z.t) return i; if (candles[i].t < z.t) break; }
+    return -1;
+  },
+
+  /* Every confirmed signal over the WHOLE history (the chart itself only keeps the last 900 bars).
+     Same loop as TM.signals.computePanel — a test keeps the two identical. */
+  signalsFull(panel) {
+    const S = TM.signals, th = S.TH[S.sens], out = [];
+    let lastDir = 0, lastI = -999;
+    for (let i = 30; i < panel.data.length - 1; i++) {
+      const sc = S.scoreAt(panel, i);
+      const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
+      if (dir === 0) continue;
+      if (dir === lastDir && i - lastI < S.MIN_GAP) continue;
+      out.push(S._mkSignal(panel, i, sc, true));
+      lastDir = dir; lastI = i;
+    }
+    return out;
+  },
+
+  /* One signal. state: lost | pending | skip | open | closed.  flipOpenIdx = candle at whose open an opposite signal closes it. */
+  track(candles, z, o, flipOpenIdx) {
+    o = this._opts(o);
+    const si = this._find(candles, z);
+    if (si < 0) return { state: 'lost' };
+    const j0 = si + 1;
+    if (j0 >= candles.length) return { state: 'pending' };
+    const dir = z.dir, slip = o.slipPct / 100, fee = o.feePct / 100;
+    const entry = candles[j0].o * (1 + dir * slip);
+    const risk = dir * (entry - z.sl);
+    if (!(risk > 0)) return { state: 'skip', why: 'gap' };
+    const R = (p) => dir * (p - entry) / risk;
+    const parts = (o.target === 'ladder' ? [{ f: 0.5, tp: z.tp1 }, { f: 0.5, tp: z.tp2 }] : [{ f: 1, tp: z[o.target] }]).map(p => ({ f: p.f, tp: p.tp, done: false }));
+    let stop = z.sl, rem = 1, r = 0, be = false, filledAny = false, exitJ = -1, reason = '';
+    const exits = [];
+    const market = (price) => price * (1 - dir * slip);
+    for (let j = j0; j < candles.length; j++) {
+      const k = candles[j];
+      let px = null;
+      if (flipOpenIdx != null && j === flipOpenIdx) { px = market(k.o); reason = 'flip'; }
+      else if (dir === 1 ? k.l <= stop : k.h >= stop) {
+        px = market(dir === 1 ? Math.min(stop, k.o) : Math.max(stop, k.o));
+        reason = be ? 'be' : 'sl';
+      } else {
+        for (const p of parts) {
+          if (p.done || !(dir === 1 ? k.h >= p.tp : k.l <= p.tp)) continue;
+          const fill = dir === 1 ? Math.max(p.tp, k.o) : Math.min(p.tp, k.o);
+          p.done = true; filledAny = true; r += p.f * R(fill); rem -= p.f; exits.push({ p: fill, f: p.f, why: 'tp' });
+          if (o.target === 'ladder' && !be) { be = true; stop = entry; }
+        }
+        if (rem > 1e-9 && be && (dir === 1 ? k.l <= entry : k.h >= entry)) { px = market(entry); reason = 'be'; }   // worst case after the first target
+        else if (rem <= 1e-9) { exitJ = j; reason = 'tp'; }
+      }
+      if (px != null && rem > 1e-9) { r += rem * R(px); exits.push({ p: px, f: rem, why: reason }); rem = 0; exitJ = j; }
+      if (exitJ < 0 && j - j0 + 1 >= o.maxBars) { px = market(k.c); r += rem * R(px); exits.push({ p: px, f: rem, why: 'time' }); rem = 0; exitJ = j; reason = 'time'; }
+      if (exitJ >= 0) {
+        const cost = 2 * fee * entry / risk;
+        return { state: 'closed', trade: { si, jEntry: j0, jExit: exitJ, t: z.t, tEntry: candles[j0].t, tExit: k.t, dir, entry, sl: z.sl, risk, score: z.score,
+          r: r - cost, rGross: r, bars: exitJ - j0 + 1, reason, partial: filledAny && reason !== 'tp', exits } };
+      }
+    }
+    return { state: 'open', unrealized: r + rem * R(candles[candles.length - 1].c) };
+  },
+
+  /* Trades a list of signals one after another. */
+  simulate(candles, signals, o) {
+    o = this._opts(o);
+    const sigs = signals.filter(z => Math.abs(z.score) >= o.minScore).map(z => ({ z, si: this._find(candles, z) })).filter(x => x.si >= 0).sort((a, b) => a.si - b.si);
+    const trades = []; let skipped = 0, open = null, minEntry = 0;
+    for (let n = 0; n < sigs.length; n++) {
+      const { z, si } = sigs[n];
+      if (si + 1 < minEntry) continue;
+      let flip = null;
+      if (o.flipExit) for (let m = n + 1; m < sigs.length; m++) if (sigs[m].z.dir !== z.dir && sigs[m].si > si) { flip = sigs[m].si + 1; break; }
+      const res = this.track(candles, z, o, flip);
+      if (res.state === 'closed') { trades.push(res.trade); minEntry = res.trade.reason === 'flip' ? res.trade.jExit : res.trade.jExit + 1; }
+      else if (res.state === 'skip') skipped++;
+      else if (res.state === 'open') { open = res; break; }
+    }
+    return { trades, skipped, open, summary: this.summarize(trades) };
+  },
+
+  _wilson(w, n) {
+    if (!n) return [0, 0];
+    const z = 1.96, p = w / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+    return [Math.max(0, c - h), Math.min(1, c + h)];
+  },
+
+  summarize(trades) {
+    const n = trades.length;
+    const empty = { n: 0, wins: 0, winRate: 0, winCI: [0, 0], avgR: 0, avgCI: [0, 0], totalR: 0, pf: null, maxDD: 0, maxLossStreak: 0, avgBars: 0, long: { n: 0, avgR: 0 }, short: { n: 0, avgR: 0 }, reasons: {}, curve: [], verdict: 'insufficient' };
+    if (!n) return empty;
+    let wins = 0, total = 0, gw = 0, gl = 0, peak = 0, dd = 0, streak = 0, maxStreak = 0, bars = 0;
+    const reasons = {}, curve = [], sd = { long: [0, 0], short: [0, 0] };
+    for (const t of trades) {
+      total += t.r; bars += t.bars || 0;
+      if (t.r > 0) { wins++; gw += t.r; streak = 0; } else { gl += -t.r; streak++; maxStreak = Math.max(maxStreak, streak); }
+      peak = Math.max(peak, total); dd = Math.max(dd, peak - total);
+      reasons[t.reason] = (reasons[t.reason] || 0) + 1;
+      const s = sd[t.dir === 1 ? 'long' : 'short']; s[0]++; s[1] += t.r;
+      curve.push(total);
+    }
+    const avg = total / n;
+    const sdev = n > 1 ? Math.sqrt(trades.reduce((a, t) => a + (t.r - avg) * (t.r - avg), 0) / (n - 1)) : 0;
+    const se = sdev / Math.sqrt(n), avgCI = [avg - 1.96 * se, avg + 1.96 * se];
+    const step = Math.max(1, Math.ceil(n / 80));
+    return {
+      n, wins, winRate: wins / n, winCI: this._wilson(wins, n), avgR: avg, avgCI, totalR: total, pf: gl > 0 ? gw / gl : null, maxDD: dd, maxLossStreak: maxStreak,
+      avgBars: bars / n, long: { n: sd.long[0], avgR: sd.long[0] ? sd.long[1] / sd.long[0] : 0 }, short: { n: sd.short[0], avgR: sd.short[0] ? sd.short[1] / sd.short[0] : 0 },
+      reasons, curve: curve.filter((_, i) => i % step === 0 || i === n - 1),
+      verdict: n < 30 ? 'insufficient' : avgCI[0] > 0 ? 'positive' : avgCI[1] < 0 ? 'negative' : 'inconclusive'
+    };
+  }
+};
+/* ============================================================
+   TRADEMASTER PRO — sigtest-ui.js
+   Back-test of the BUY/SELL signal engine itself (not a canned
+   strategy): deep history from Binance, every signal traded with
+   TM.sigstats, results in R with confidence intervals, an
+   out-of-sample column and a scan over the watchlist.
+   ============================================================ */
+Object.assign(I18N.en, {
+  sg_mode: '⚡ BUY/SELL signals (engine)', sg_target: 'Exit', sg_t_ladder: '50% at 1R · 50% at 2R · stop to break-even', sg_t_tp1: 'All at 1R', sg_t_tp2: 'All at 2R', sg_t_tp3: 'All at 3R',
+  sg_maxbars: 'Max bars', sg_fee: 'Fee % / side', sg_slip: 'Slippage %', sg_minscore: 'Min |score|', sg_hist: 'History', sg_bars: 'bars',
+  sg_run: 'Run on chart', sg_scan: 'Scan watchlist', sg_tfs: 'Timeframes', sg_loading: 'Loading history…', sg_scanning: 'Scanning', sg_none: 'No Binance symbols in the watchlist.',
+  sg_demo: 'These are simulated candles — a back-test on them means nothing. Use a Binance symbol (or enable the Yahoo relay).', sg_few: 'Not enough history for this symbol/timeframe.',
+  sg_v_insufficient: 'Too few trades (under 30) to conclude anything', sg_v_inconclusive: 'Inconclusive: the average is within the margin of error of zero',
+  sg_v_positive: 'Positive after costs (95% lower bound is above zero)', sg_v_negative: 'Negative after costs (95% upper bound is below zero)',
+  sg_note: 'Entry at the next candle open · stop checked before targets · fees on both sides · slippage on market exits · one position at a time, an opposite signal closes it · 1R = entry-to-stop distance.',
+  sg_scan_warn: 'Picking the best row out of many tests inflates it. Rely on the "last 30%" column and on the live record kept by the server.',
+  sg_trades: 'Trades', sg_win: 'Win rate', sg_avgr: 'Average R', sg_totr: 'Total R', sg_pf: 'Profit factor', sg_dd: 'Max drawdown', sg_streak: 'Longest losing streak', sg_hold: 'Avg bars held',
+  sg_long: 'Long', sg_short: 'Short', sg_first: 'First 70%', sg_last: 'Last 30% (out of sample)', sg_signals: 'signals', sg_skipped: 'skipped (position open)', sg_period: 'Period',
+  sg_pair: 'Pair', sg_verdict: 'Verdict', sg_curve: 'Cumulative R', sg_export: 'Export CSV', sg_reason: 'Reason', sg_score: 'Score',
+  lg_title: 'Live signal record', lg_need_server: 'The record is kept by the push server. Set it up first.', lg_setup: 'Set up server', lg_watch: 'Symbols to record', lg_tfs: 'Timeframes', lg_save: 'Save', lg_saved: 'Saved — recording starts at the next candle close',
+  lg_since: 'Recording since', lg_empty: 'Nothing recorded yet. Signals appear here the moment the engine issues them, and are traded to the end by the same rules as the back-test.', lg_total: 'All recorded trades', lg_recent: 'Recent signals', lg_refresh: 'Refresh',
+  lg_limit: 'Pairs = symbols × timeframes, at most 10.', lg_waiting: 'waiting for the next candle close', lg_failed: 'Could not read the record',
+  lg_pending: 'entry pending', lg_open: 'open', lg_closed: 'closed', lg_skip: 'skipped', lg_lost: 'lost', lg_pairs: 'Pairs', lg_left: 'in a trade', lg_sig: 'Signals recorded'
+});
+Object.assign(I18N.ar, {
+  sg_mode: '⚡ إشارات BUY/SELL (المحرك)', sg_target: 'الخروج', sg_t_ladder: '50% عند 1R · 50% عند 2R · الوقف إلى نقطة التعادل', sg_t_tp1: 'الكل عند 1R', sg_t_tp2: 'الكل عند 2R', sg_t_tp3: 'الكل عند 3R',
+  sg_maxbars: 'أقصى عدد شموع', sg_fee: 'العمولة % لكل جهة', sg_slip: 'الانزلاق %', sg_minscore: 'أقل |درجة|', sg_hist: 'التاريخ', sg_bars: 'شمعة',
+  sg_run: 'تشغيل على الشارت', sg_scan: 'فحص قائمة المتابعة', sg_tfs: 'الأطر الزمنية', sg_loading: 'جارٍ تحميل التاريخ…', sg_scanning: 'جارٍ الفحص', sg_none: 'لا توجد رموز Binance في قائمة المتابعة.',
+  sg_demo: 'هذه شموع تجريبية، والاختبار عليها بلا قيمة. استخدم رمز Binance (أو فعّل Yahoo relay).', sg_few: 'التاريخ غير كافٍ لهذا الرمز والإطار.',
+  sg_v_insufficient: 'عدد الصفقات قليل (أقل من 30)، لا يمكن الحكم', sg_v_inconclusive: 'غير حاسم: المتوسط ضمن هامش الخطأ حول الصفر',
+  sg_v_positive: 'إيجابي بعد التكاليف (الحد الأدنى للثقة 95% فوق الصفر)', sg_v_negative: 'سلبي بعد التكاليف (الحد الأعلى للثقة 95% تحت الصفر)',
+  sg_note: 'الدخول عند افتتاح الشمعة التالية · الوقف يُفحص قبل الأهداف · عمولة على الجهتين · انزلاق على الخروج بسعر السوق · صفقة واحدة في المرة والإشارة المعاكسة تغلقها · 1R = المسافة من الدخول إلى الوقف.',
+  sg_scan_warn: 'اختيار أفضل صف من بين اختبارات كثيرة يضخّم النتيجة. اعتمد على عمود «آخر 30%» وعلى السجل الحي على السيرفر.',
+  sg_trades: 'الصفقات', sg_win: 'نسبة النجاح', sg_avgr: 'متوسط R', sg_totr: 'إجمالي R', sg_pf: 'معامل الربح', sg_dd: 'أقصى تراجع', sg_streak: 'أطول سلسلة خسائر', sg_hold: 'متوسط مدة الصفقة (شموع)',
+  sg_long: 'شراء', sg_short: 'بيع', sg_first: 'أول 70%', sg_last: 'آخر 30% (خارج العينة)', sg_signals: 'إشارة', sg_skipped: 'متخطاة (صفقة مفتوحة)', sg_period: 'الفترة',
+  sg_pair: 'الزوج', sg_verdict: 'الحكم', sg_curve: 'R التراكمي', sg_export: 'تصدير CSV', sg_reason: 'السبب', sg_score: 'الدرجة',
+  lg_title: 'سجل الإشارات الحي', lg_need_server: 'السجل بيتحفظ على سيرفر الإشعارات. جهّزه الأول.', lg_setup: 'إعداد السيرفر', lg_watch: 'الرموز المراد تسجيلها', lg_tfs: 'الأطر الزمنية', lg_save: 'حفظ', lg_saved: 'تم الحفظ، التسجيل يبدأ عند إغلاق الشمعة القادمة',
+  lg_since: 'التسجيل منذ', lg_empty: 'لم يُسجَّل شيء بعد. الإشارات تظهر هنا لحظة صدورها وتُتابَع حتى النهاية بنفس قواعد الـ backtest.', lg_total: 'كل الصفقات المسجّلة', lg_recent: 'آخر الإشارات', lg_refresh: 'تحديث',
+  lg_limit: 'الأزواج = الرموز × الأطر الزمنية، بحد أقصى 10.', lg_waiting: 'بانتظار إغلاق الشمعة القادمة', lg_failed: 'تعذّرت قراءة السجل',
+  lg_pending: 'الدخول معلّق', lg_open: 'مفتوحة', lg_closed: 'مغلقة', lg_skip: 'متخطاة', lg_lost: 'فائتة', lg_pairs: 'الأزواج', lg_left: 'في صفقة', lg_sig: 'إشارات مسجّلة'
+});
+
+TM.sigtest = {
+  TFS: ['5m', '15m', '1h', '4h', '1d'],
+  HIST: [2000, 5000, 10000],
+  cache: new Map(),
+
+  defaults() { return Object.assign({ target: 'ladder', maxBars: 100, feePct: 0.05, slipPct: 0.02, minScore: 0, hist: 5000 }, TM.store.get('sigtestOpts', {})); },
+  fR(v) { return v == null || !isFinite(v) ? '—' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + 'R'; },
+  fP(v) { return v == null || !isFinite(v) ? '—' : (v * 100).toFixed(0) + '%'; },
+  cls(v) { return v > 0 ? 'up' : v < 0 ? 'down' : ''; },
+
+  /* Deep history. Binance pages backwards 1000 candles at a time; other sources give what they have. */
+  async history(sym, tf, want) {
+    const key = sym + '|' + tf + '|' + want, hit = this.cache.get(key);
+    if (hit && Date.now() - hit.ts < 10 * 60000) return hit.v;
+    const meta = SYM_MAP[sym];
+    if (!meta) throw new Error('unknown symbol ' + sym);
+    let v;
+    if (meta.src === 'binance') {
+      const ag = TM.BINANCE_AGG[tf], need = Math.min(want, 12000) * (ag ? ag[0] : 1);
+      let all = [], end = null;
+      while (all.length < need) {
+        const batch = await Binance.klines(sym, TM.BINANCE_TF[tf], Math.min(1000, need - all.length), end);
+        if (!batch.length) break;
+        all = batch.concat(all); end = batch[0].t - 1;
+        if (batch.length < 1000) break;
+      }
+      v = { candles: binanceBars(all, tf), mode: 'live', srcTag: 'binance' };
+    } else {
+      const s = await TM.data.getSeries(sym, tf);
+      v = { candles: s.candles.slice(), mode: s.mode, srcTag: s.srcTag };
+    }
+    const last = v.candles[v.candles.length - 1];
+    if (last && last.t + (TM.TF_MS[tf] || 0) > Date.now()) v.candles.pop();          // drop the forming candle
+    this.cache.set(key, { ts: Date.now(), v });
+    return v;
+  },
+
+  /* signals over the whole history → trades → statistics (+ first 70% / last 30%) */
+  analyze(candles, sym, tf, o) {
+    o = Object.assign(this.defaults(), o || {});
+    const P = { data: candles, symbol: sym, tf, type: 'candles', meta: { digits: 8 }, rev: 0, signals: [], silent: true };
+    const sigs = TM.sigstats.signalsFull(P);
+    const sim = TM.sigstats.simulate(candles, sigs, o);
+    const n = sim.trades.length, cut = Math.floor(n * 0.7);
+    return {
+      sym, tf, o, bars: candles.length, from: candles[0] && candles[0].t, to: candles.length ? candles[candles.length - 1].t : null,
+      signals: sigs.length, trades: sim.trades, skipped: sim.skipped, open: sim.open, summary: sim.summary,
+      split: n >= 20 ? { first: TM.sigstats.summarize(sim.trades.slice(0, cut)), last: TM.sigstats.summarize(sim.trades.slice(cut)) } : null
+    };
+  },
+
+  async run(sym, tf, o) {
+    const o2 = Object.assign(this.defaults(), o || {});
+    const h = await this.history(sym, tf, o2.hist);
+    if (h.mode === 'demo') return { demo: true, sym, tf };
+    if (h.candles.length < 150) return { few: true, sym, tf };
+    const r = this.analyze(h.candles, sym, tf, o2);
+    r.src = h.srcTag;
+    return r;
+  },
+
+  /* ---------------- controls ---------------- */
+  controls(host, results) {
+    const d = this.defaults(), tfs = new Set(TM.store.get('sigtestTfs', ['15m', '1h', '4h']));
+    const lab = (txt, el) => TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: txt }), el);
+    const base = 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);';
+    const sel = (id, opts, val) => TM.el('select', { id, style: base + 'max-width:230px' }, opts.map(([v, t]) => TM.el('option', { value: v, text: t, selected: String(v) === String(val) })));
+    const num = (id, val, w) => TM.el('input', { id, type: 'number', value: val, step: 'any', style: base + 'width:' + w + 'px' });
+    const chips = TM.el('div', { class: 'chip-row', style: 'margin:0;align-items:center' }, this.TFS.map(tf => {
+      const c = TM.el('span', { class: 'chip' + (tfs.has(tf) ? ' active' : ''), text: tf });
+      c.addEventListener('click', () => { c.classList.toggle('active'); TM.store.set('sigtestTfs', TM.$$('.chip.active', chips).map(x => x.textContent)); });
+      return c;
+    }));
+    host.innerHTML = '';
+    host.append(TM.el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;width:100%' },
+      lab(TM.t('sg_target'), sel('sg-target', [['ladder', TM.t('sg_t_ladder')], ['tp1', TM.t('sg_t_tp1')], ['tp2', TM.t('sg_t_tp2')], ['tp3', TM.t('sg_t_tp3')]], d.target)),
+      lab(TM.t('sg_maxbars'), num('sg-maxbars', d.maxBars, 60)), lab(TM.t('sg_fee'), num('sg-fee', d.feePct, 62)), lab(TM.t('sg_slip'), num('sg-slip', d.slipPct, 62)), lab(TM.t('sg_minscore'), num('sg-minscore', d.minScore, 56)),
+      lab(TM.t('sg_hist'), sel('sg-hist', this.HIST.map(x => [x, x + ' ' + TM.t('sg_bars')]), d.hist)),
+      TM.el('button', { class: 'btn primary sm', html: TM.icon('play', 13) + ' ' + TM.t('sg_run'), onclick: () => this.runChart(results) }),
+      lab(TM.t('sg_tfs'), chips),
+      TM.el('button', { class: 'btn ghost sm', html: TM.icon('flask', 13) + ' ' + TM.t('sg_scan'), onclick: () => this.scan(results) })));
+  },
+  readOpts() {
+    const v = (id, d) => { const e = TM.$('#' + id); const x = e ? +e.value : d; return isFinite(x) ? x : d; };
+    const o = { target: (TM.$('#sg-target') || {}).value || 'ladder', maxBars: Math.max(5, v('sg-maxbars', 100)), feePct: Math.max(0, v('sg-fee', 0.05)), slipPct: Math.max(0, v('sg-slip', 0.02)), minScore: Math.max(0, v('sg-minscore', 0)), hist: v('sg-hist', 5000) };
+    TM.store.set('sigtestOpts', o);
+    return o;
+  },
+  busy(root, text) { root.innerHTML = ''; root.append(TM.el('div', { class: 'empty-note', text })); },
+
+  async runChart(root) {
+    const P = TM.charts && TM.charts.active();
+    if (!P) return TM.toast(TM.t('no_data'), 'warn');
+    const o = this.readOpts();
+    this.busy(root, TM.t('sg_loading'));
+    try { this.showDetail(root, await this.run(P.symbol, P.tf, o)); }
+    catch (e) { this.busy(root, e.message); }
+  },
+
+  async scan(root) {
+    const o = this.readOpts();
+    const tfs = this.TFS.filter(tf => TM.$$('.chip.active', root.parentNode).some(c => c.textContent === tf));
+    const syms = TM.store.get('watchlist', []).filter(s => SYM_MAP[s] && SYM_MAP[s].src === 'binance');
+    if (!syms.length) return this.busy(root, TM.t('sg_none'));
+    const pairs = []; for (const s of syms) for (const tf of (tfs.length ? tfs : ['1h'])) pairs.push([s, tf]);
+    const rows = [];
+    for (let i = 0; i < pairs.length; i++) {
+      this.busy(root, TM.t('sg_scanning') + ' ' + (i + 1) + '/' + pairs.length + ' — ' + pairs[i][0] + ' ' + pairs[i][1]);
+      try { const r = await this.run(pairs[i][0], pairs[i][1], o); if (r && r.summary) rows.push(r); } catch (e) { TM.log('[sigtest] ' + pairs[i].join(' ') + ': ' + e.message, 'warn'); }
+    }
+    this.showScan(root, rows);
+  },
+
+  /* ---------------- display ---------------- */
+  verdictBox(s) {
+    const cls = { positive: 'up', negative: 'down' }[s.verdict] || '';
+    return TM.el('div', { class: cls, style: 'padding:9px 12px;border:1px solid var(--border2);border-radius:8px;background:var(--panel2);margin-bottom:10px;font-weight:700;font-size:12px', text: TM.t('sg_v_' + s.verdict) });
+  },
+  ci(s) { return this.fR(s.avgR) + '  [' + this.fR(s.avgCI[0]) + ' … ' + this.fR(s.avgCI[1]) + ']'; },
+
+  showDetail(root, r) {
+    root.innerHTML = '';
+    if (r.demo) return this.busy(root, TM.t('sg_demo'));
+    if (r.few || !r.summary) return this.busy(root, TM.t('sg_few'));
+    const s = r.summary, st = (v, l, c) => TM.el('div', { class: 'stat' }, TM.el('div', { class: 'v ' + (c || ''), style: String(v).length > 14 ? 'font-size:13px' : '', text: v }), TM.el('div', { class: 'l', text: l }));
+    const cv = TM.el('canvas', { style: 'width:100%;height:130px;display:block;background:var(--bg2);border:1px solid var(--border);border-radius:8px' });
+    const half = (title, h) => TM.el('tr', {}, TM.el('td', { text: title }), TM.el('td', { class: 'num', text: h.n }), TM.el('td', { class: 'num', text: this.fP(h.winRate) }), TM.el('td', { class: 'num ' + this.cls(h.avgR), text: this.ci(h) }), TM.el('td', { class: 'num', text: h.pf == null ? '∞' : h.pf.toFixed(2) }));
+    root.append(
+      TM.el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px' }, TM.el('b', { text: r.sym + ' · ' + r.tf }),
+        TM.el('span', { class: 'hint', text: TM.t('sg_period') + ': ' + TM.fmt.date(r.from) + ' → ' + TM.fmt.date(r.to) + ' · ' + r.bars + ' ' + TM.t('sg_bars') + ' · ' + r.signals + ' ' + TM.t('sg_signals') + ' · ' + r.skipped + ' ' + TM.t('sg_skipped') }),
+        TM.el('span', { class: 'tb-spacer' }), TM.el('button', { class: 'btn sm ghost', html: TM.icon('download', 13) + ' ' + TM.t('sg_export'), onclick: () => this.csv(r) })),
+      this.verdictBox(s),
+      TM.el('div', { class: 'stat-grid' },
+        st(s.n, TM.t('sg_trades')), st(this.fP(s.winRate) + '  (' + this.fP(s.winCI[0]) + '–' + this.fP(s.winCI[1]) + ')', TM.t('sg_win')),
+        st(this.ci(s), TM.t('sg_avgr'), this.cls(s.avgR)), st(this.fR(s.totalR), TM.t('sg_totr'), this.cls(s.totalR)),
+        st(s.pf == null ? '∞' : s.pf.toFixed(2), TM.t('sg_pf')), st(this.fR(-s.maxDD), TM.t('sg_dd'), 'down'),
+        st(s.maxLossStreak, TM.t('sg_streak')), st(s.avgBars.toFixed(1), TM.t('sg_hold')),
+        st(s.long.n + ' · ' + this.fR(s.long.avgR), TM.t('sg_long'), this.cls(s.long.avgR)), st(s.short.n + ' · ' + this.fR(s.short.avgR), TM.t('sg_short'), this.cls(s.short.avgR))),
+      TM.el('div', { class: 'sec-h', text: TM.t('sg_curve') }), cv,
+      r.split ? TM.el('div', { class: 'tbl-scroll', style: 'margin-top:10px' }, TM.el('table', { class: 'tbl' },
+        TM.el('thead', {}, TM.el('tr', {}, ['', TM.t('sg_trades'), TM.t('sg_win'), TM.t('sg_avgr'), TM.t('sg_pf')].map(h => TM.el('th', { text: h })))),
+        TM.el('tbody', {}, half(TM.t('sg_first'), r.split.first), half(TM.t('sg_last'), r.split.last)))) : '',
+      TM.el('div', { class: 'hint', style: 'margin:10px 0', text: TM.t('sg_note') }),
+      TM.el('div', { class: 'tbl-scroll', style: 'max-height:220px' }, this.tradesTable(r)));
+    this.drawCurve(cv, s.curve);
+    if (root.scrollIntoView) root.scrollIntoView({ block: 'nearest' });
+  },
+
+  tradesTable(r) {
+    const dec = SYM_MAP[r.sym] ? SYM_MAP[r.sym].digits : 2, mins = TM.TF_MIN[r.tf] || 15;
+    return TM.el('table', { class: 'tbl' },
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('entry_price'), TM.t('side'), TM.t('sg_score'), TM.t('entry_price'), 'R', TM.t('sg_reason'), TM.t('sg_hold')].map((h, i) => TM.el('th', { text: i === 0 ? 'Entry time' : h })))),
+      TM.el('tbody', {}, r.trades.slice(-80).reverse().map(t => TM.el('tr', {},
+        TM.el('td', { text: TM.fmt.dt(t.tEntry, mins) }), TM.el('td', { class: t.dir === 1 ? 'up' : 'down', text: t.dir === 1 ? TM.t('long') : TM.t('short') }),
+        TM.el('td', { class: 'num', text: t.score }), TM.el('td', { class: 'num', text: TM.fmt.price(t.entry, dec) }),
+        TM.el('td', { class: 'num ' + this.cls(t.r), text: this.fR(t.r) }), TM.el('td', { text: t.reason }), TM.el('td', { class: 'num', text: t.bars })))));
+  },
+
+  drawCurve(cv, curve) {
+    const W = cv.clientWidth || 600, H = 130, dpr = devicePixelRatio || 1;
+    cv.width = W * dpr; cv.height = H * dpr;
+    const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+    if (!curve || curve.length < 2) return;
+    const lo = Math.min(0, ...curve), hi = Math.max(0, ...curve), pad = (hi - lo || 1) * 0.1;
+    const x = (i) => i / (curve.length - 1) * (W - 8) + 4, y = (v) => H - 8 - (v - lo + pad) / (hi - lo + 2 * pad) * (H - 16);
+    c.strokeStyle = 'rgba(141,154,173,0.6)'; c.setLineDash([4, 4]); c.beginPath(); c.moveTo(0, y(0)); c.lineTo(W, y(0)); c.stroke(); c.setLineDash([]);
+    const up = curve[curve.length - 1] >= 0;
+    c.beginPath(); curve.forEach((v, i) => i ? c.lineTo(x(i), y(v)) : c.moveTo(x(i), y(v)));
+    c.strokeStyle = up ? '#26a69a' : '#ef5350'; c.lineWidth = 1.6; c.stroke();
+    c.fillStyle = '#8d9aad'; c.font = '10px system-ui'; c.fillText(this.fR(hi), 6, 12); c.fillText(this.fR(lo), 6, H - 4);
+  },
+
+  showScan(root, rows) {
+    root.innerHTML = '';
+    rows.sort((a, b) => b.summary.avgR - a.summary.avgR);
+    const th = [TM.t('sg_pair'), TM.t('sg_trades'), TM.t('sg_win'), TM.t('sg_avgr'), TM.t('sg_pf'), TM.t('sg_last'), TM.t('sg_verdict')];
+    root.append(
+      TM.el('div', { class: 'hint', style: 'margin-bottom:8px', text: TM.t('sg_scan_warn') }),
+      TM.el('div', { class: 'tbl-scroll', style: 'max-height:340px' }, TM.el('table', { class: 'tbl' },
+        TM.el('thead', {}, TM.el('tr', {}, th.map(h => TM.el('th', { text: h })))),
+        TM.el('tbody', {}, rows.map(r => {
+          const s = r.summary, o = r.split && r.split.last;
+          const tr = TM.el('tr', { style: 'cursor:pointer' },
+            TM.el('td', { text: r.sym + ' ' + r.tf }), TM.el('td', { class: 'num', text: s.n }), TM.el('td', { class: 'num', text: this.fP(s.winRate) }),
+            TM.el('td', { class: 'num ' + this.cls(s.avgR), text: this.fR(s.avgR) }), TM.el('td', { class: 'num', text: s.pf == null ? '∞' : s.pf.toFixed(2) }),
+            TM.el('td', { class: 'num ' + (o ? this.cls(o.avgR) : ''), text: o ? this.fR(o.avgR) + ' (' + o.n + ')' : '—' }),
+            TM.el('td', { class: { positive: 'up', negative: 'down' }[s.verdict] || '', text: TM.t('sg_v_' + s.verdict).split(':')[0].split(' (')[0] }));
+          tr.addEventListener('click', () => this.showDetail(root, r));
+          return tr;
+        })))));
+    if (root.scrollIntoView) root.scrollIntoView({ block: 'nearest' });
+  },
+
+  csv(r) {
+    let t = 'entry_time,side,score,entry,sl,r,r_gross,reason,bars\n';
+    for (const x of r.trades) t += [new Date(x.tEntry).toISOString(), x.dir === 1 ? 'long' : 'short', x.score, x.entry, x.sl, x.r.toFixed(4), x.rGross.toFixed(4), x.reason, x.bars].join(',') + '\n';
+    const a = TM.el('a', { href: URL.createObjectURL(new Blob([t], { type: 'text/csv;charset=utf-8' })), download: 'signals_' + r.sym + '_' + r.tf + '.csv' });
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+};
+/* ============================================================
    TRADEMASTER PRO — tester-ui.js (Strategy Tester panel)
    ============================================================ */
 (function () {
@@ -5207,7 +5587,8 @@ TM.bt = {
       root.classList.add('bt-pane');
       const stratSel = TM.el('select', { id: 'bt-strategy', style: 'min-width:170px' },
         Object.entries(TM.bt.BUILTIN).map(([k, v]) => TM.el('option', { value: k, text: v.name })),
-        TM.el('option', { value: 'script', text: 'TradeScript editor strategy' }));
+        TM.el('option', { value: 'script', text: 'TradeScript editor strategy' }),
+        TM.el('option', { value: 'signals', text: TM.t('sg_mode') }));
       this.params = TM.el('span', { id: 'bt-params', style: 'display:inline-flex;gap:8px;align-items:center' });
       const field = (label, id, val, w) => TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' },
         TM.el('span', { text: label }), TM.el('input', { id, type: 'number', value: val, step: 'any', style: 'width:' + (w || 78) + 'px;height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 8px;color:var(--text)' }));
@@ -5216,6 +5597,7 @@ TM.bt = {
       const bar = TM.el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px' },
         TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: TM.t('strategy_sel') }), stratSel),
         this.params,
+        TM.el('span', { id: 'bt-std', style: 'display:contents' },
         field(TM.t('initial_capital'), 'bt-capital', 10000, 88),
         field(TM.t('commission'), 'bt-commission', 0.05, 62),
         field(TM.t('slippage'), 'bt-slippage', 0.02, 62),
@@ -5227,7 +5609,7 @@ TM.bt = {
         field(TM.t('tp_rr'), 'bt-tp', 2, 56),
         field(TM.t('trailing') + ' %', 'bt-trail', 0, 56),
         TM.el('button', { class: 'btn primary sm', html: TM.icon('play', 13) + ' ' + TM.t('run_backtest'), onclick: () => this.runSel() }),
-        TM.el('button', { class: 'btn ghost sm', html: TM.icon('flask', 13) + ' Optimize', onclick: () => this.optimize() })
+        TM.el('button', { class: 'btn ghost sm', html: TM.icon('flask', 13) + ' Optimize', onclick: () => this.optimize() }))
       );
       stratSel.addEventListener('change', () => this.renderParams());
       this.results = TM.el('div', { id: 'bt-results' });
@@ -5238,6 +5620,10 @@ TM.bt = {
     renderParams() {
       const sel = TM.$('#bt-strategy');
       this.params.innerHTML = '';
+      const sig = sel.value === 'signals';
+      TM.$('#bt-std').style.display = sig ? 'none' : 'contents';
+      this.params.style.flexBasis = sig ? '100%' : '';
+      if (sig) { TM.sigtest.controls(this.params, this.results); return; }
       if (sel.value === 'script') {
         this.params.appendChild(TM.el('span', { class: 'hint', text: 'Uses the strategy currently loaded in the TradeScript editor tab.' }));
         return;
@@ -5252,6 +5638,7 @@ TM.bt = {
       const panel = TM.charts && TM.charts.active();
       if (!panel || !panel.data.length) { TM.toast(TM.t('no_data'), 'warn'); return; }
       const sel = TM.$('#bt-strategy').value;
+      if (sel === 'signals') { TM.sigtest.runChart(this.results); return; }
       let strat;
       if (sel === 'script') {
         const { ast, errs } = TM.script.compile(TM.$('.ed-input') ? TM.$('.ed-input').value : '');
@@ -5777,6 +6164,90 @@ TM.ui.pushModal = function () {
   const off = TM.el('button', { class: 'btn ghost', text: TM.t('push_disable'), onclick: run(() => P.disable(), TM.t('push_off')) });
   const md = TM.openModal({ title: TM.t('push_title'), icon: 'bell', body, footer: [off, test, enable] });
   show();
+};
+/* ============================================================
+   TRADEMASTER PRO — siglog-ui.js
+   Live signal record kept by the push server: every signal the
+   engine issues on your watchlist, traded to the end by the same
+   rules as the back-test. Out-of-sample evidence that accumulates.
+   ============================================================ */
+TM.ui.siglog = {
+  TFS: ['5m', '15m', '30m', '1h', '2h', '4h', '1d'],
+
+  async api(path, body) {
+    const P = TM.push;
+    const r = await fetch(P.base() + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'X-TM-Key': P.cfg.key }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    return j;
+  },
+
+  open() {
+    const P = TM.push;
+    if (!P.configured()) {
+      const go = TM.el('button', { class: 'btn primary', text: TM.t('lg_setup'), onclick: () => { m.close(); TM.ui.pushModal(); } });
+      const m = TM.openModal({ title: TM.t('lg_title'), icon: 'flask', body: TM.el('div', { class: 'empty-note', text: TM.t('lg_need_server') }), footer: [go] });
+      return;
+    }
+    const body = TM.el('div', {}), out = TM.el('div', {});
+    const binance = TM.SYMBOLS.filter(s => s.src === 'binance').map(s => s.s);
+    const sel = { syms: new Set(), tfs: new Set() };
+    const chipRow = (list, set, onChange) => TM.el('div', { class: 'chip-row' }, list.map(v => {
+      const c = TM.el('span', { class: 'chip', text: v });
+      c.addEventListener('click', () => { set.has(v) ? set.delete(v) : set.add(v); c.classList.toggle('active'); onChange(); });
+      c._v = v; return c;
+    }));
+    const note = TM.el('div', { class: 'hint', style: 'margin:2px 0 8px' });
+    const upd = () => { const n = sel.syms.size * sel.tfs.size; note.textContent = TM.t('lg_limit') + '  (' + n + ')'; note.style.color = n > 10 ? 'var(--down)' : ''; };
+    const symRow = chipRow(binance, sel.syms, upd), tfRow = chipRow(this.TFS, sel.tfs, upd);
+    const save = TM.el('button', { class: 'btn primary sm', text: TM.t('lg_save'), onclick: async () => {
+      const pairs = []; sel.syms.forEach(s => sel.tfs.forEach(tf => pairs.push({ sym: s, tf })));
+      try { await this.api('/siglog/watch', { pairs }); TM.toast(TM.t('lg_saved'), 'ok'); this.load(out); } catch (e) { TM.toast(e.message, 'err', 6000); }
+    } });
+    body.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_watch') }), symRow, TM.el('div', { class: 'sec-h', text: TM.t('lg_tfs') }), tfRow, note,
+      TM.el('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, save, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_refresh'), onclick: () => this.load(out, sel, symRow, tfRow, upd) })), out);
+    TM.openModal({ title: TM.t('lg_title'), icon: 'flask', body, xwide: true });
+    this.load(out, sel, symRow, tfRow, upd);
+  },
+
+  async load(out, sel, symRow, tfRow, upd) {
+    out.innerHTML = ''; out.append(TM.el('div', { class: 'empty-note', text: TM.t('sg_loading') }));
+    try {
+      const d = await this.api('/siglog');
+      if (sel) {                                              // reflect the saved watchlist in the chips
+        sel.syms.clear(); sel.tfs.clear();
+        d.watch.pairs.forEach(p => { sel.syms.add(p.sym); sel.tfs.add(p.tf); });
+        [symRow, tfRow].forEach(row => TM.$$('.chip', row).forEach(c => c.classList.toggle('active', sel.syms.has(c._v) || sel.tfs.has(c._v))));
+        upd();
+      }
+      this.render(out, d);
+    } catch (e) { out.innerHTML = ''; out.append(TM.el('div', { class: 'empty-note', style: 'color:var(--down)', text: TM.t('lg_failed') + ': ' + e.message })); }
+  },
+
+  render(out, d) {
+    out.innerHTML = '';
+    const S = TM.sigtest, st = (v, l, c) => TM.el('div', { class: 'stat' }, TM.el('div', { class: 'v ' + (c || ''), style: String(v).length > 14 ? 'font-size:13px' : '', text: v }), TM.el('div', { class: 'l', text: l }));
+    if (!d.watch.pairs.length) return out.append(TM.el('div', { class: 'empty-note', text: TM.t('lg_empty') }));
+    const t = d.total;
+    out.append(TM.el('div', { class: 'hint', style: 'margin-bottom:8px', text: TM.t('lg_since') + ': ' + TM.fmt.date(d.watch.since) }));
+    if (t) out.append(S.verdictBox(t), TM.el('div', { class: 'sec-h', text: TM.t('lg_total') }), TM.el('div', { class: 'stat-grid' },
+      st(t.n, TM.t('sg_trades')), st(S.fP(t.winRate) + ' (' + S.fP(t.winCI[0]) + '–' + S.fP(t.winCI[1]) + ')', TM.t('sg_win')), st(S.ci(t), TM.t('sg_avgr'), S.cls(t.avgR)),
+      st(S.fR(t.totalR), TM.t('sg_totr'), S.cls(t.totalR)), st(t.pf == null ? '∞' : t.pf.toFixed(2), TM.t('sg_pf')), st(S.fR(-t.maxDD), TM.t('sg_dd'), 'down')));
+    else out.append(TM.el('div', { class: 'empty-note', text: TM.t('lg_empty') }));
+    out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_pairs') }), TM.el('div', { class: 'tbl-scroll' }, TM.el('table', { class: 'tbl' },
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), TM.t('lg_closed'), TM.t('sg_win'), TM.t('sg_avgr'), TM.t('lg_left'), TM.t('lg_pending')].map(h => TM.el('th', { text: h })))),
+      TM.el('tbody', {}, d.pairs.map(p => TM.el('tr', {},
+        TM.el('td', { text: p.sym + ' ' + p.tf }), TM.el('td', { class: 'num', text: p.waiting ? TM.t('lg_waiting') : p.n }),
+        TM.el('td', { class: 'num', text: p.summary ? S.fP(p.summary.winRate) : '—' }), TM.el('td', { class: 'num ' + (p.summary ? S.cls(p.summary.avgR) : ''), text: p.summary ? S.fR(p.summary.avgR) : '—' }),
+        TM.el('td', { class: 'num', text: p.open || 0 }), TM.el('td', { class: 'num', text: p.pending || 0 })))))));
+    if (d.recent.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_recent') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:240px' }, TM.el('table', { class: 'tbl' },
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), 'Time', TM.t('side'), TM.t('sg_score'), 'R', TM.t('sg_reason'), ''].map(h => TM.el('th', { text: h })))),
+      TM.el('tbody', {}, d.recent.map(r => TM.el('tr', {},
+        TM.el('td', { text: r.sym + ' ' + r.tf }), TM.el('td', { text: TM.fmt.dt(r.t, TM.TF_MIN[r.tf]) }), TM.el('td', { class: r.dir === 1 ? 'up' : 'down', text: r.dir === 1 ? TM.t('long') : TM.t('short') }),
+        TM.el('td', { class: 'num', text: r.score }), TM.el('td', { class: 'num ' + (r.r != null ? S.cls(r.r) : ''), text: r.r != null ? S.fR(r.r) : '' }), TM.el('td', { text: r.reason || '' }),
+        TM.el('td', { class: 'hint', text: TM.t('lg_' + r.st) })))))));
+    out.append(TM.el('div', { class: 'hint', style: 'margin-top:10px', text: TM.t('sg_note') }));
+  }
 };
 /* ============================================================
    TRADEMASTER PRO — sidebar.js
@@ -7023,6 +7494,7 @@ TM.app = {
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('test_notif'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
+      { label: TM.t('lg_title'), icon: 'flask', onClick: () => TM.ui.siglog.open() },
       { label: TM.t('about'), icon: 'info', onClick: () => this.about() }
     ], anchor, { alignEnd: true });
   },
@@ -7034,6 +7506,7 @@ TM.app = {
       { label: TM.t('notif_browser_on'), icon: 'bell', onClick: () => TM.alerts.test() },
       { label: TM.t('install_app'), icon: 'download', onClick: () => TM.pwa.install() },
       { label: TM.t('push_title'), icon: 'bell', onClick: () => TM.ui.pushModal() },
+      { label: TM.t('lg_title'), icon: 'flask', onClick: () => TM.ui.siglog.open() },
       'sep',
       { label: TM.t('backup_export'), icon: 'download', onClick: () => TM.backup.exportFile() },
       { label: TM.t('backup_import'), icon: 'upload', onClick: () => TM.backup.importFile() },
@@ -7293,6 +7766,24 @@ TM.selftest = {
       const out = TM.push.buildAlerts().filter(x => x.id.indexOf('selftest-') === 0);
       TM.alerts.list = TM.alerts.list.filter(x => x.id.indexOf('selftest-') !== 0);
       A('Push sync payload', out.length === 1 && out[0].id === 'selftest-push' && out[0].meta.src === 'binance' && out[0].cooldown === 7 && /BTCUSDT/.test(out[0].label));
+    }
+    /* 16g signal back-test: engine → trades → statistics, and its screens */
+    {
+      const an = TM.sigtest.analyze(walk, 'BTCUSDT', '15m', { hist: 600 });
+      const direct = TM.sigstats.simulate(walk, TM.sigstats.signalsFull({ data: walk, symbol: 'BTCUSDT', tf: '15m', type: 'candles', meta: { digits: 8 }, rev: 0, signals: [], silent: true }), TM.sigtest.defaults());
+      A('Signal back-test trades the engine signals', an.summary.n > 0 && an.summary.n === direct.trades.length && an.signals > 0);
+      A('Signal back-test trades never overlap', an.trades.every((t, i) => i === 0 || t.jEntry >= an.trades[i - 1].jExit));
+      A('Out-of-sample split only with enough trades', (an.summary.n >= 20) === !!an.split);
+      const view = TM.el('div'); TM.sigtest.showDetail(view, an);
+      A('Back-test screen renders', !!view.querySelector('.stat-grid') && !!view.querySelector('.tbl'));
+      const ctl = TM.el('div'); TM.sigtest.controls(ctl, TM.el('div'));
+      A('Back-test controls render', !!ctl.querySelector('#sg-target') && ctl.querySelectorAll('.chip').length === TM.sigtest.TFS.length);
+      const keys = Object.keys(I18N.en).filter(k => /^(sg|lg)_/.test(k));
+      A('Back-test texts exist in both languages', keys.length > 40 && keys.every(k => I18N.ar[k] && I18N.ar[k] !== I18N.en[k]), keys.filter(k => !I18N.ar[k]).join());
+      A('Every verdict has a text', ['insufficient', 'inconclusive', 'positive', 'negative'].every(v => I18N.en['sg_v_' + v] && I18N.ar['sg_v_' + v]));
+      const rep = TM.el('div');
+      TM.ui.siglog.render(rep, { now: 1, watch: { pairs: [{ sym: 'BTCUSDT', tf: '15m' }], since: 1700000000000 }, total: an.summary, pairs: [{ sym: 'BTCUSDT', tf: '15m', n: an.summary.n, open: 1, pending: 0, summary: an.summary }], recent: an.trades.slice(-3).map(t => ({ sym: 'BTCUSDT', tf: '15m', t: t.t, dir: t.dir, score: t.score, r: t.r, reason: t.reason, st: 'closed' })) });
+      A('Live-record screen renders', rep.querySelectorAll('.tbl').length === 2 && !!rep.querySelector('.stat-grid'));
     }
     /* 17 alert evaluation */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };

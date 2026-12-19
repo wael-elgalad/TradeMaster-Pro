@@ -23,9 +23,12 @@ cat \
   "$SRC/10-script-engine.js" \
   "$SRC/10-script-ui.js" \
   "$SRC/11-backtest.js" \
+  "$SRC/11-sigstats.js" \
+  "$SRC/11-sigtest-ui.js" \
   "$SRC/11-tester-ui.js" \
   "$SRC/12-alerts.js" \
   "$SRC/12-push.js" \
+  "$SRC/12-siglog-ui.js" \
   "$SRC/13-sidebar.js" \
   "$SRC/13-panels.js" \
   "$SRC/13-tabs.js" \
