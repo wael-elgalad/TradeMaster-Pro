@@ -480,6 +480,7 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
   <!-- ============ STATUS BAR ============ -->
   <footer id="statusbar">
     <span class="st-item"><span class="st-dot" id="st-dot"></span><span id="st-source">—</span></span>
+    <span class="st-item"><span class="st-dot" id="st-relay"></span><span id="st-relay-label">RELAY</span></span>
     <span class="st-item" id="st-latency"></span>
     <span class="st-item" id="st-updated"></span>
     <span class="st-spacer"></span>
@@ -594,6 +595,8 @@ const I18N = {
     relay_item: 'Data relay', relay_url: 'Relay URL', relay_ph: 'http://127.0.0.1:8787',
     relay_hint: 'Optional. Run the bundled relay.mjs (Node 18+) on your machine, then enter its URL here — Yahoo Finance has no CORS header, so a browser can only read it through this tiny local proxy. FX daily data works without it (ECB). Leave empty for crypto + ECB only.',
     relay_test: 'Test', relay_ok: 'Relay works — real Yahoo data', relay_bad: 'Relay unreachable or returned bad data', relay_empty: 'Enter the relay URL first', relay_saved: 'Relay saved — reloading live panels…',
+    relay_none: 'No relay', relay_on: 'Yahoo relay OK', relay_fail: 'Yahoo relay failed', relay_check: 'Yahoo relay…',
+    relay_missing_title: 'Yahoo relay not set', relay_missing_msg: 'Watchlist stocks/indices/commodities show DEMO data without the Yahoo relay. Set it from the profile menu → Data relay to make them live.',
     notifications: 'Notifications', no_notifications: 'No notifications', mark_read: 'Mark all read',
     run_analysis: 'Run analysis', ai_disclaimer: 'Rule-based engine output — deterministic interpretation of the loaded series. Not a generative AI model and not financial advice.',
     trend: 'Trend', structure: 'Market structure', key_levels: 'Key levels', indicators_lbl: 'Indicators',
@@ -696,6 +699,8 @@ const I18N = {
     relay_item: 'جسر البيانات', relay_url: 'رابط الجسر', relay_ph: 'http://127.0.0.1:8787',
     relay_hint: 'اختياري. شغّل ملف relay.mjs المرفق (Node 18+) على جهازك ثم أدخل رابطه هنا — Yahoo Finance لا يرسل ترويسة CORS لذا لا يستطيع المتصفح قراءته إلا عبر هذا الجسر المحلي الصغير. بيانات الفوركس اليومية تعمل بدونه (البنك المركزي الأوروبي). اتركه فارغًا للكريبتو والفوركس اليومي فقط.',
     relay_test: 'اختبار', relay_ok: 'الجسر يعمل — بيانات Yahoo حقيقية', relay_bad: 'الجسر غير متاح أو أعطى بيانات غير صالحة', relay_empty: 'أدخل رابط الجسر أولًا', relay_saved: 'حُفظ الجسر — إعادة تحميل اللوحات الحية…',
+    relay_none: 'لا يوجد جسر', relay_on: 'جسر Yahoo يعمل', relay_fail: 'جسر Yahoo لا يعمل', relay_check: 'جسر Yahoo…',
+    relay_missing_title: 'جسر Yahoo غير مضبوط', relay_missing_msg: 'بدون الجسر تظهر الأسهم والمؤشرات والسلع في قائمة المتابعة ببيانات DEMO. اضبطه من قائمة الملف الشخصي ← جسر البيانات لتصبح live.',
     notifications: 'الإشعارات', no_notifications: 'لا إشعارات', mark_read: 'تعليم الكل كمقروء',
     run_analysis: 'تشغيل التحليل', ai_disclaimer: 'مخرجات محرك قواعد — تفسير حتمي للبيانات المحملة. ليس نموذجاً توليدياً وليس نصيحة استثمارية.',
     trend: 'الاتجاه', structure: 'هيكل السوق', key_levels: 'المستويات الرئيسية', indicators_lbl: 'المؤشرات',
@@ -1189,7 +1194,7 @@ const Binance = {
    fails fast once per session and the chain falls back (ECB for FX, demo else).
    With the optional local relay (settings) everything is genuinely live. */
 const Yahoo = {
-  ok: null, latency: null, directOk: null,
+  ok: null, latency: null, directOk: null, relayOk: null,
   relay() { const r = String(TM.store.get('relayUrl', '') || '').trim(); return r ? r.replace(/\/+$/, '') : null; },
   yahooUrl(ySym, interval, range) {
     return 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(ySym) +
@@ -1217,6 +1222,7 @@ const Yahoo = {
   },
   async chart(ySym, interval, range) {
     const t0 = performance.now();
+    const viaRelay = !!this.relay();
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), 9000);
     try {
@@ -1226,10 +1232,11 @@ const Yahoo = {
       const bars = Yahoo.parse(j);
       Yahoo.latency = Math.round(performance.now() - t0);
       Yahoo.ok = true;
-      if (!Yahoo.relay()) Yahoo.directOk = true;
+      if (viaRelay) Yahoo.relayOk = true; else Yahoo.directOk = true;
       return bars;
     } catch (e) {
-      if (!Yahoo.relay() && Yahoo.directOk == null) Yahoo.directOk = false; /* CORS-blocked: remember for the session */
+      if (viaRelay) Yahoo.relayOk = false;
+      else if (Yahoo.directOk == null) Yahoo.directOk = false; /* CORS-blocked: remember for the session */
       throw e;
     } finally { clearTimeout(to); }
   },
@@ -1384,6 +1391,40 @@ const WS = {
 
 /* ---------------- central data manager ---------------- */
 TM.tickers = {};   // SYM -> {price, pct, high, low, vol, ts}
+
+/* ---- last-live ticker cache (localStorage) ----
+   Reloading used to blank the watchlist back to DEMO badges until every fresh
+   quote landed. Restoring the last REAL prices (simulated ones are never
+   saved) keeps rows honest while refreshes are in flight. Entries older than
+   a week are dropped so a long absence cannot present stale prices. */
+function saveTickers() {
+  try {
+    const out = {};
+    for (const s in TM.tickers) {
+      const t = TM.tickers[s];
+      if (t && (t.live || t.ecb) && isFinite(t.price)) out[s] = { price: t.price, pct: t.pct || 0, high: t.high, low: t.low, vol: t.vol || 0, ts: t.ts, live: 1, ecb: t.ecb ? 1 : 0 };
+    }
+    if (Object.keys(out).length) TM.store.set('lastTickers', out);
+  } catch (e) {}
+}
+function loadTickers() {
+  const saved = TM.store.get('lastTickers', null);
+  if (!saved || typeof saved !== 'object') return;
+  const week = 7 * 86400000;
+  for (const s in saved) {
+    const t = saved[s];
+    if (t && isFinite(t.price) && t.ts && Date.now() - t.ts < week) TM.tickers[s] = { price: t.price, pct: t.pct || 0, high: t.high, low: t.low, vol: t.vol || 0, ts: t.ts, live: true, ecb: !!t.ecb, cached: true };
+  }
+}
+let _tkSaveTimer = null;
+function scheduleTickerSave() {
+  if (_tkSaveTimer) return;
+  _tkSaveTimer = setTimeout(() => { _tkSaveTimer = null; saveTickers(); }, 10000);
+}
+loadTickers();
+TM.bus.on('tick', scheduleTickerSave);
+TM.bus.on('tickers', scheduleTickerSave);
+
 TM.data = {
   panels: new Set(),
   watchList: [],
@@ -1588,15 +1629,23 @@ TM.data = {
         } catch (e) { /* demo fallback below */ }
         fx.forEach(s => this.ecbTicker(s));
       }
-      /* stocks / indices / commodities / futures: staggered Yahoo quotes */
-      for (const s of rest) {
-        if (Yahoo.directOk === false && !Yahoo.relay()) { this.demoTicker(s); continue; }
-        try {
-          const q = await Yahoo.quote(SYM_MAP[s].y);
-          TM.tickers[s] = q;
-          TM.bus.emit('tick', s, q.price);
+      /* stocks / indices / commodities / futures: parallel Yahoo quotes, 8 per
+         wave — sequential fetching made a 30-symbol list show DEMO for most
+         of a minute before the last quote had landed */
+      if (Yahoo.directOk === false && !Yahoo.relay()) {
+        rest.forEach(s => this.demoTicker(s));
+      } else {
+        const BATCH = 8;
+        for (let i = 0; i < rest.length; i += BATCH) {
+          await Promise.all(rest.slice(i, i + BATCH).map(async (s) => {
+            try {
+              const q = await Yahoo.quote(SYM_MAP[s].y);
+              TM.tickers[s] = q;
+              TM.bus.emit('tick', s, q.price);
+            } catch (e) { this.demoTicker(s); }
+          }));
           TM.bus.emit('tickers');
-        } catch (e) { this.demoTicker(s); }
+        }
       }
     }
     TM.bus.emit('tickers');
@@ -7537,6 +7586,11 @@ TM.app = {
     TM.log('TRADEMASTER PRO v' + TM.version + ' ready. ' + SYMBOLS.length + ' instruments loaded (' + SYMBOLS.filter(s => s.src === 'binance').length + ' live-capable).');
     TM.toast(TM.t('welcome_note'), 'info', 4000, TM.icon('info'));
 
+    /* one-time hint: non-crypto symbols stay DEMO until the Yahoo relay is set */
+    if (!Yahoo.relay() && TM.store.get('watchlist', []).some(s => SYM_MAP[s] && SYM_MAP[s].src === 'yahoo')) {
+      setTimeout(() => TM.toast({ title: TM.t('relay_missing_title'), msg: TM.t('relay_missing_msg'), type: 'warn', ms: 9000 }), 3000);
+    }
+
     if (/[?&]selftest/.test(location.search)) setTimeout(() => TM.selftest.run(true), 1200);
   },
 
@@ -7631,6 +7685,7 @@ TM.app = {
       TM.store.set('relayUrl', v);
       st.textContent = TM.t('relay_saved');
       Yahoo.directOk = null;
+      Yahoo.relayOk = null;
       TM.charts.panels.forEach(p => { TM.data.unsubscribePanel(p); TM.data.loadPanel(p); });
       md.close();
     } });
@@ -7647,7 +7702,9 @@ TM.app = {
         st.textContent = TM.t('relay_ok') + ' (AAPL ' + px + ')';
         TM.store.set('relayUrl', v);
         Yahoo.directOk = null;
-      } catch (e) { st.textContent = TM.t('relay_bad'); }
+        Yahoo.relayOk = true;
+        TM.app.updateRelayUi();
+      } catch (e) { Yahoo.relayOk = false; st.textContent = TM.t('relay_bad'); TM.app.updateRelayUi(); }
     } });
     const body = TM.el('div', {},
       TM.el('div', { class: 'field' }, TM.el('label', { text: TM.t('relay_url') }), inp),
@@ -7662,7 +7719,7 @@ TM.app = {
       title: TM.t('about'), icon: 'info', body:
         '<div style="line-height:1.8;font-size:12.5px">' +
         '<p><b>TRADEMASTER PRO</b> — an independent professional charting &amp; analysis terminal.</p>' +
-        '<p>Crypto instruments stream real market data from the Binance public API (WebSocket + REST). Forex, stocks, indices, commodities and futures use clearly-badged <b>simulated demo data</b> — no real-time prices are fabricated for those classes.</p>' +
+        '<p>Crypto instruments stream real market data from the Binance public API (WebSocket + REST). Forex, stocks, indices, commodities and futures stream real data from Yahoo Finance (via the optional data relay) and the ECB; clearly-badged <b>simulated demo data</b> appears only when a provider is unreachable or a timeframe is unsupported — no real-time prices are fabricated.</p>' +
         '<p>Everything runs locally in your browser: chart engine, 22+ indicators (incl. Pivot Points), Smart Money Concepts, candlestick-pattern markers, confluence signals, TradeScript sandbox, strategy tester, alerts with sound, position-size calculator, pending limit orders, automatic SL/TP management, paper-trading sessions with virtual balance, a printable performance report, session shading, watchlist sparklines, drawings, snapshots, share links and multi-chart layouts persist in localStorage (with JSON backup/restore).</p>' +
         '<p class="hint">' + TM.t('disclaimer') + '</p></div>'
     });
@@ -7690,6 +7747,7 @@ TM.app = {
 
   statusbar() { this.updateStatus(); },
   updateStatus() {
+    this.updateRelayUi();
     const p = TM.charts.active();
     const dot = TM.$('#st-dot'), srcEl = TM.$('#st-source'), lat = TM.$('#st-latency'), upd = TM.$('#st-updated');
     if (!p) return;
@@ -7714,6 +7772,17 @@ TM.app = {
       lat.textContent = Binance.ok || Yahoo.ok || ECB.ok ? '· provider unreachable' : '· provider unreachable';
     }
     if (this._lastTick) upd.textContent = '· updated ' + TM.fmt.ago(this._lastTick) + ' ago';
+  },
+  /* relay indicator (statusbar): green = verified working, red = last attempt failed,
+     yellow = set but untested, faint = not configured. Refreshed with every updateStatus (2s). */
+  updateRelayUi() {
+    const dot = TM.$('#st-relay'), lbl = TM.$('#st-relay-label');
+    if (!dot || !lbl) return;
+    const r = Yahoo.relay();
+    if (!r) { dot.className = 'st-dot'; lbl.textContent = TM.t('relay_none'); }
+    else if (Yahoo.relayOk === true) { dot.className = 'st-dot ok'; lbl.textContent = TM.t('relay_on'); }
+    else if (Yahoo.relayOk === false) { dot.className = 'st-dot err'; lbl.textContent = TM.t('relay_fail'); }
+    else { dot.className = 'st-dot warn'; lbl.textContent = TM.t('relay_check'); }
   }
 };
 
