@@ -27,6 +27,11 @@ TM.app = {
     TM.log('TRADEMASTER PRO v' + TM.version + ' ready. ' + SYMBOLS.length + ' instruments loaded (' + SYMBOLS.filter(s => s.src === 'binance').length + ' live-capable).');
     TM.toast(TM.t('welcome_note'), 'info', 4000, TM.icon('info'));
 
+    /* one-time hint: non-crypto symbols stay DEMO until the Yahoo relay is set */
+    if (!Yahoo.relay() && TM.store.get('watchlist', []).some(s => SYM_MAP[s] && SYM_MAP[s].src === 'yahoo')) {
+      setTimeout(() => TM.toast({ title: TM.t('relay_missing_title'), msg: TM.t('relay_missing_msg'), type: 'warn', ms: 9000 }), 3000);
+    }
+
     if (/[?&]selftest/.test(location.search)) setTimeout(() => TM.selftest.run(true), 1200);
   },
 
@@ -121,6 +126,7 @@ TM.app = {
       TM.store.set('relayUrl', v);
       st.textContent = TM.t('relay_saved');
       Yahoo.directOk = null;
+      Yahoo.relayOk = null;
       TM.charts.panels.forEach(p => { TM.data.unsubscribePanel(p); TM.data.loadPanel(p); });
       md.close();
     } });
@@ -137,7 +143,9 @@ TM.app = {
         st.textContent = TM.t('relay_ok') + ' (AAPL ' + px + ')';
         TM.store.set('relayUrl', v);
         Yahoo.directOk = null;
-      } catch (e) { st.textContent = TM.t('relay_bad'); }
+        Yahoo.relayOk = true;
+        TM.app.updateRelayUi();
+      } catch (e) { Yahoo.relayOk = false; st.textContent = TM.t('relay_bad'); TM.app.updateRelayUi(); }
     } });
     const body = TM.el('div', {},
       TM.el('div', { class: 'field' }, TM.el('label', { text: TM.t('relay_url') }), inp),
@@ -152,7 +160,7 @@ TM.app = {
       title: TM.t('about'), icon: 'info', body:
         '<div style="line-height:1.8;font-size:12.5px">' +
         '<p><b>TRADEMASTER PRO</b> — an independent professional charting &amp; analysis terminal.</p>' +
-        '<p>Crypto instruments stream real market data from the Binance public API (WebSocket + REST). Forex, stocks, indices, commodities and futures use clearly-badged <b>simulated demo data</b> — no real-time prices are fabricated for those classes.</p>' +
+        '<p>Crypto instruments stream real market data from the Binance public API (WebSocket + REST). Forex, stocks, indices, commodities and futures stream real data from Yahoo Finance (via the optional data relay) and the ECB; clearly-badged <b>simulated demo data</b> appears only when a provider is unreachable or a timeframe is unsupported — no real-time prices are fabricated.</p>' +
         '<p>Everything runs locally in your browser: chart engine, 22+ indicators (incl. Pivot Points), Smart Money Concepts, candlestick-pattern markers, confluence signals, TradeScript sandbox, strategy tester, alerts with sound, position-size calculator, pending limit orders, automatic SL/TP management, paper-trading sessions with virtual balance, a printable performance report, session shading, watchlist sparklines, drawings, snapshots, share links and multi-chart layouts persist in localStorage (with JSON backup/restore).</p>' +
         '<p class="hint">' + TM.t('disclaimer') + '</p></div>'
     });
@@ -180,6 +188,7 @@ TM.app = {
 
   statusbar() { this.updateStatus(); },
   updateStatus() {
+    this.updateRelayUi();
     const p = TM.charts.active();
     const dot = TM.$('#st-dot'), srcEl = TM.$('#st-source'), lat = TM.$('#st-latency'), upd = TM.$('#st-updated');
     if (!p) return;
@@ -204,6 +213,17 @@ TM.app = {
       lat.textContent = Binance.ok || Yahoo.ok || ECB.ok ? '· provider unreachable' : '· provider unreachable';
     }
     if (this._lastTick) upd.textContent = '· updated ' + TM.fmt.ago(this._lastTick) + ' ago';
+  },
+  /* relay indicator (statusbar): green = verified working, red = last attempt failed,
+     yellow = set but untested, faint = not configured. Refreshed with every updateStatus (2s). */
+  updateRelayUi() {
+    const dot = TM.$('#st-relay'), lbl = TM.$('#st-relay-label');
+    if (!dot || !lbl) return;
+    const r = Yahoo.relay();
+    if (!r) { dot.className = 'st-dot'; lbl.textContent = TM.t('relay_none'); }
+    else if (Yahoo.relayOk === true) { dot.className = 'st-dot ok'; lbl.textContent = TM.t('relay_on'); }
+    else if (Yahoo.relayOk === false) { dot.className = 'st-dot err'; lbl.textContent = TM.t('relay_fail'); }
+    else { dot.className = 'st-dot warn'; lbl.textContent = TM.t('relay_check'); }
   }
 };
 

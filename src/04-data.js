@@ -208,7 +208,7 @@ const Binance = {
    fails fast once per session and the chain falls back (ECB for FX, demo else).
    With the optional local relay (settings) everything is genuinely live. */
 const Yahoo = {
-  ok: null, latency: null, directOk: null,
+  ok: null, latency: null, directOk: null, relayOk: null,
   relay() { const r = String(TM.store.get('relayUrl', '') || '').trim(); return r ? r.replace(/\/+$/, '') : null; },
   yahooUrl(ySym, interval, range) {
     return 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(ySym) +
@@ -236,6 +236,7 @@ const Yahoo = {
   },
   async chart(ySym, interval, range) {
     const t0 = performance.now();
+    const viaRelay = !!this.relay();
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), 9000);
     try {
@@ -245,10 +246,11 @@ const Yahoo = {
       const bars = Yahoo.parse(j);
       Yahoo.latency = Math.round(performance.now() - t0);
       Yahoo.ok = true;
-      if (!Yahoo.relay()) Yahoo.directOk = true;
+      if (viaRelay) Yahoo.relayOk = true; else Yahoo.directOk = true;
       return bars;
     } catch (e) {
-      if (!Yahoo.relay() && Yahoo.directOk == null) Yahoo.directOk = false; /* CORS-blocked: remember for the session */
+      if (viaRelay) Yahoo.relayOk = false;
+      else if (Yahoo.directOk == null) Yahoo.directOk = false; /* CORS-blocked: remember for the session */
       throw e;
     } finally { clearTimeout(to); }
   },
@@ -403,6 +405,40 @@ const WS = {
 
 /* ---------------- central data manager ---------------- */
 TM.tickers = {};   // SYM -> {price, pct, high, low, vol, ts}
+
+/* ---- last-live ticker cache (localStorage) ----
+   Reloading used to blank the watchlist back to DEMO badges until every fresh
+   quote landed. Restoring the last REAL prices (simulated ones are never
+   saved) keeps rows honest while refreshes are in flight. Entries older than
+   a week are dropped so a long absence cannot present stale prices. */
+function saveTickers() {
+  try {
+    const out = {};
+    for (const s in TM.tickers) {
+      const t = TM.tickers[s];
+      if (t && (t.live || t.ecb) && isFinite(t.price)) out[s] = { price: t.price, pct: t.pct || 0, high: t.high, low: t.low, vol: t.vol || 0, ts: t.ts, live: 1, ecb: t.ecb ? 1 : 0 };
+    }
+    if (Object.keys(out).length) TM.store.set('lastTickers', out);
+  } catch (e) {}
+}
+function loadTickers() {
+  const saved = TM.store.get('lastTickers', null);
+  if (!saved || typeof saved !== 'object') return;
+  const week = 7 * 86400000;
+  for (const s in saved) {
+    const t = saved[s];
+    if (t && isFinite(t.price) && t.ts && Date.now() - t.ts < week) TM.tickers[s] = { price: t.price, pct: t.pct || 0, high: t.high, low: t.low, vol: t.vol || 0, ts: t.ts, live: true, ecb: !!t.ecb, cached: true };
+  }
+}
+let _tkSaveTimer = null;
+function scheduleTickerSave() {
+  if (_tkSaveTimer) return;
+  _tkSaveTimer = setTimeout(() => { _tkSaveTimer = null; saveTickers(); }, 10000);
+}
+loadTickers();
+TM.bus.on('tick', scheduleTickerSave);
+TM.bus.on('tickers', scheduleTickerSave);
+
 TM.data = {
   panels: new Set(),
   watchList: [],
@@ -607,15 +643,23 @@ TM.data = {
         } catch (e) { /* demo fallback below */ }
         fx.forEach(s => this.ecbTicker(s));
       }
-      /* stocks / indices / commodities / futures: staggered Yahoo quotes */
-      for (const s of rest) {
-        if (Yahoo.directOk === false && !Yahoo.relay()) { this.demoTicker(s); continue; }
-        try {
-          const q = await Yahoo.quote(SYM_MAP[s].y);
-          TM.tickers[s] = q;
-          TM.bus.emit('tick', s, q.price);
+      /* stocks / indices / commodities / futures: parallel Yahoo quotes, 8 per
+         wave — sequential fetching made a 30-symbol list show DEMO for most
+         of a minute before the last quote had landed */
+      if (Yahoo.directOk === false && !Yahoo.relay()) {
+        rest.forEach(s => this.demoTicker(s));
+      } else {
+        const BATCH = 8;
+        for (let i = 0; i < rest.length; i += BATCH) {
+          await Promise.all(rest.slice(i, i + BATCH).map(async (s) => {
+            try {
+              const q = await Yahoo.quote(SYM_MAP[s].y);
+              TM.tickers[s] = q;
+              TM.bus.emit('tick', s, q.price);
+            } catch (e) { this.demoTicker(s); }
+          }));
           TM.bus.emit('tickers');
-        } catch (e) { this.demoTicker(s); }
+        }
       }
     }
     TM.bus.emit('tickers');
