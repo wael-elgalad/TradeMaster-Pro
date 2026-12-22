@@ -20,10 +20,11 @@ TradeMaster-Pro/
 ├── _headers                  ← ترويسات أمان بسيطة
 ├── relay.mjs                 ← وسيط Yahoo محلي (اختياري، Node 18+)
 ├── build.sh                  ← إعادة بناء الملف الواحد من src/
-├── src/                      ← المصدر النمطي (22 ملفًا)
+├── src/                      ← المصدر النمطي (27 ملفًا)
 ├── workers/yahoo-relay/      ← نسخة Cloudflare Worker من وسيط Yahoo
 ├── README.md / README_AR.md / ARCHITECTURE.md / DEPLOY.md / LICENSE
-└── .github/workflows/ci.yml  ← فحص تلقائي (إعادة بناء + فحص صياغة JS)
+├── .github/workflows/ci.yml        ← فحص تلقائي (إعادة بناء + مطابقة الملف المرفوع + صياغة JS)
+└── .github/workflows/build-app.yml ← بناء تلقائي: يعيد توليد trademaster-pro.html من src/ ويرفعه بنفسه
 ```
 
 ---
@@ -106,5 +107,6 @@ curl "https://yahoo-relay.<حسابك>.workers.dev/?q=https%3A%2F%2Fquery1.finan
 ## 5. التحديث لاحقًا
 
 - **لو مربوط بـ Git (الطريقة أ):** عدّل الملفات، `git push`، وCloudflare ينشر تلقائيًا.
-- **لإعادة بناء الملف الواحد بعد تعديل `src/`:** `bash build.sh` ثم ادفع الناتج.
-- فحص CI يعمل على كل تحديث: يعيد البناء من `src/` ويتأكد أن `trademaster-pro.html` المرفوع مطابق للمصدر وصياغة JS سليمة.
+- **البناء التلقائي (الأفضل — لا بناء يدوي بعد اليوم):** عند تعديل أي ملف في `src/` أو `build.sh` يُشغَّل تلقائيًا workflow باسم **Build single-file app** في تبويب Actions: يعيد تشغيل `build.sh`، يولّد `trademaster-pro.html`، ويرفع الناتج بنفسه على `main` (المرسل: `github-actions[bot]`)، وبعدها ينشر Cloudflare فورًا. الشرط لمرة واحدة: Settings → Actions → General → Workflow permissions = **Read and write**. يمكن أيضًا تشغيله يدويًا من تبويب Actions → **Run workflow**.
+- **بناء يدوي (إن احتجته):** `bash build.sh` محليًا ثم ادفع الناتج.
+- فحص CI يعمل على كل تحديث: يعيد البناء من `src/` ويتأكد أن `trademaster-pro.html` المرفوع مطابق للمصدر وصياغة JS سليمة. لو رُفع `src/` والـ HTML على دفعتين منفصلتين قد يظهر تشغيل CI أحمر مؤقتًا بين الدفعتين — المعيار هو آخر تشغيل بعد اكتمال الرفع.
