@@ -99,7 +99,8 @@ TM.draw = {
         const dp = pt.p - panel.pAtY(panel.mainPane(), panel._dragStart.y);
         d.pts = panel._dragStart.pts.map(p0 => ({ t: p0.t + dt, p: p0.p + dp }));
       }
-      panel.saveDrawings();
+      /* no saveDrawings() here: this fires on every pointermove — persistence
+         happens once in onUp when the drag ends */
       panel.invalidate();
       return;
     }
@@ -115,6 +116,7 @@ TM.draw = {
       }
       panel.pending = null; panel.tool = 'cursor'; TM.bus.emit('tool'); panel.invalidate();
     }
+    if (panel._selDrag) panel.saveDrawings();   /* persist the finished drag once */
     panel._selDrag = null; panel._dragStart = null;
     if (panel.over.hasPointerCapture && panel.over.hasPointerCapture(e.pointerId)) panel.over.releasePointerCapture(e.pointerId);
   },
