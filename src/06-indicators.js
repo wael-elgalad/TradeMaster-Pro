@@ -21,6 +21,16 @@ function sma(v, n) {
   }
   return out;
 }
+/* SMA over a series whose leading values may be null: null until n valid
+   values are seen, computed from the first valid index (no zero-padding) */
+function smaFrom(v, n) {
+  const out = new Array(v.length).fill(null);
+  const fv = v.findIndex(x => x != null);
+  if (fv < 0) return out;
+  const tail = sma(v.slice(fv), Math.max(1, n));
+  for (let i = 0; i < tail.length; i++) out[fv + i] = tail[i];
+  return out;
+}
 function ema(v, n) {
   const out = new Array(v.length).fill(null);
   const k = 2 / (n + 1);
@@ -87,19 +97,25 @@ function atr(data, n) {
 function macdCalc(v, fast, slow, sig) {
   const ef = ema(v, fast), es = ema(v, slow);
   const line = v.map((_, i) => (ef[i] != null && es[i] != null) ? ef[i] - es[i] : null);
-  const clean = line.map(x => x == null ? 0 : x);
+  /* signal EMA runs only over valid MACD values — seeding it over the
+     zero-padded prefix biased the signal and histogram toward zero */
+  const signal = new Array(line.length).fill(null);
   const firstValid = line.findIndex(x => x != null);
-  const sigRaw = ema(clean.map((x, i) => i < firstValid ? 0 : x), sig);
-  const signal = line.map((x, i) => x == null ? null : sigRaw[i]);
+  if (firstValid >= 0) {
+    const sigRaw = ema(line.slice(firstValid), sig);
+    for (let i = 0; i < sigRaw.length; i++) signal[firstValid + i] = sigRaw[i];
+  }
   const hist = line.map((x, i) => (x != null && signal[i] != null) ? x - signal[i] : null);
   return { line, signal, hist };
 }
 function stoch(data, n, kS, dS) {
   const hh = highest(data.map(k => k.h), n), ll = lowest(data.map(k => k.l), n);
   const k = data.map((d, i) => (hh[i] != null && hh[i] !== ll[i]) ? (d.c - ll[i]) / (hh[i] - ll[i]) * 100 : null);
-  const kClean = k.map(x => x == null ? 50 : x);
-  const d = sma(kClean, dS).map((x, i) => k[i] == null ? null : x);
-  return { k, d };
+  /* slow stochastic: %K smoothed by kS, %D = SMA of the smoothed %K
+     (the "%K Smooth" input used to be displayed but never applied) */
+  const kSma = smaFrom(k, kS);
+  const d = smaFrom(kSma, dS);
+  return { k: kSma, d };
 }
 function adxCalc(data, n) {
   const L = data.length;
@@ -187,7 +203,7 @@ function ichimokuCalc(data, t, k, b) {
   for (let i = 0; i < data.length; i++) {
     if (conv[i] != null && base[i] != null) spanA[i] = (conv[i] + base[i]) / 2;
     if (i >= b - 1) spanB[i] = (hh(i, b) + ll(i, b)) / 2;
-    if (i + 26 < data.length) chikou[i + 26] = data[i].c;
+    chikou[i] = data[i].c; /* drawn with offset −26: display[p] = close[p + 26] */
   }
   return { conv, base, spanA, spanB, chikou };
 }

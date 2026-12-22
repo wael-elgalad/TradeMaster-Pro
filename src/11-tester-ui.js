@@ -93,6 +93,11 @@
       const vals = (v) => Array.from(new Set([Math.max(2, Math.round(v * 0.5)), Math.max(2, Math.round(v * 0.75)), v, Math.round(v * 1.5), Math.round(v * 2)]));
       const grids = def.params.map(([k, d]) => [k, d, vals(d)]);
       /* sweep first two parameters (≤ 36 combos), rank by net % with ≥ 5 trades */
+      /* out-of-sample check: net % of trades entered in the LAST 30% of the
+         period — rankings on the full sample overfit the noise (the signals
+         tester shows the same warning) */
+      const cutT = panel.data[Math.max(0, Math.floor(panel.data.length * 0.7))].t;
+      const oosPct = (res) => res.trades.filter(t => t.tIn >= cutT).reduce((a, t) => a + t.pnl, 0) / opts.capital * 100;
       const combos = [];
       const [k0, d0, g0] = grids[0];
       const g1 = grids[1] ? grids[1][2] : [null];
@@ -100,23 +105,24 @@
         if (combos.length >= 36) break;
         const params = {}; params[k0] = a; if (b != null) params[grids[1][0]] = b;
         const res = TM.bt.run(panel.data, { kind: sel, params, title: def.name }, opts);
-        combos.push({ params, m: res.metrics });
+        combos.push({ params, m: res.metrics, oos: oosPct(res) });
       }
       combos.sort((x, y) => (y.m.total >= 5 ? y.m.netPct : -1e9) - (x.m.total >= 5 ? x.m.netPct : -1e9));
       const top = combos.filter(c => c.m.total >= 5).slice(0, 10);
       const tbl = TM.el('table', { class: 'tbl' },
-        TM.el('thead', {}, TM.el('tr', {}, [TM.t('strategy_sel') + ' params', TM.t('total_trades'), TM.t('win_rate'), TM.t('profit_factor'), TM.t('net_profit')].map(h => TM.el('th', { text: h })))),
+        TM.el('thead', {}, TM.el('tr', {}, [TM.t('strategy_sel') + ' params', TM.t('total_trades'), TM.t('win_rate'), TM.t('profit_factor'), TM.t('net_profit'), 'OOS 30%'].map(h => TM.el('th', { text: h })))),
         TM.el('tbody', {}, top.map(c => TM.el('tr', {},
           TM.el('td', { text: Object.entries(c.params).map(([k, v]) => k + '=' + v).join(' · ') }),
           TM.el('td', { class: 'num', text: c.m.total }),
           TM.el('td', { class: 'num', text: TM.fmt.num(c.m.winRate, 1) + '%' }),
           TM.el('td', { class: 'num', text: isFinite(c.m.pf) ? TM.fmt.num(c.m.pf, 2) : '∞' }),
-          TM.el('td', { class: 'num ' + (c.m.netPct >= 0 ? 'up' : 'down'), text: TM.fmt.num(c.m.netPct, 2) + '%' })))));
+          TM.el('td', { class: 'num ' + (c.m.netPct >= 0 ? 'up' : 'down'), text: TM.fmt.num(c.m.netPct, 2) + '%' }),
+          TM.el('td', { class: 'num ' + (c.oos >= 0 ? 'up' : 'down'), text: TM.fmt.num(c.oos, 2) + '%' })))));
       this.results.innerHTML = '';
       this.results.append(
         TM.el('div', { style: 'display:flex;align-items:center;gap:10px;margin-bottom:8px' },
           TM.el('b', { text: 'Optimization — ' + def.name }),
-          TM.el('span', { class: 'hint', text: combos.length + ' parameter combinations on ' + panel.symbol + ' ' + panel.tf + ' · ranked by net % (≥5 trades)' }),
+          TM.el('span', { class: 'hint', text: combos.length + ' parameter combinations on ' + panel.symbol + ' ' + panel.tf + ' · ranked by in-sample net % (≥5 trades) · OOS = last 30% of the period' }),
           TM.el('span', { class: 'tb-spacer' }),
           TM.el('button', { class: 'btn sm ghost', text: '← ' + TM.t('close'), onclick: () => { this.results.innerHTML = '<div class="empty-note">' + TM.t('no_results') + '</div>'; } })),
         TM.el('div', { class: 'tbl-scroll', style: 'max-height:260px' }, tbl));

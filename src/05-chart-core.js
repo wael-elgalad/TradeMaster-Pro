@@ -40,8 +40,8 @@ function heikinAshi(d) {
 }
 function renkoBricks(d, meta, atrs) {
   if (d.length < 20) return [];
-  let b = 0; for (let i = d.length - 100; i < d.length; i++) if (atrs[i]) b += atrs[i];
-  b = b / 100 * 0.6;
+  let b = 0, nb = 0; for (let i = Math.max(0, d.length - 100); i < d.length; i++) if (atrs[i]) { b += atrs[i]; nb++; }
+  b = (nb ? b / nb : 0) * 0.6;
   b = Math.max(meta.tick, +(b.toPrecision(3)));
   const out = []; let dir = 0, ref = d[0].c, t0 = d[0].t;
   for (const k of d) {
@@ -59,31 +59,33 @@ function renkoBricks(d, meta, atrs) {
 }
 function kagiCols(d, meta, atrs) {
   if (d.length < 20) return [];
-  let rv = 0; for (let i = d.length - 100; i < d.length; i++) if (atrs[i]) rv += atrs[i];
-  rv = Math.max(meta.tick, +(rv / 100 * 0.9).toPrecision(3));
-  const cols = []; let dir = 0, ext = d[0].c, t0 = d[0].t;
+  let rv = 0, nk = 0; for (let i = Math.max(0, d.length - 100); i < d.length; i++) if (atrs[i]) { rv += atrs[i]; nk++; }
+  rv = Math.max(meta.tick, +((nk ? rv / nk : 0) * 0.9).toPrecision(3));
+  const cols = []; let dir = 0, ext = d[0].c, start = d[0].c, t0 = d[0].t;
+  /* each column records st (its turn-in level) and end (its true tip), so the
+     drawn vertical spans the full column instead of a reversed rv fragment */
   for (const k of d) {
     if (dir === 0) {
-      if (k.c >= ext + rv) { dir = 1; ext = k.c; t0 = k.t; }
-      else if (k.c <= ext - rv) { dir = -1; ext = k.c; t0 = k.t; }
+      if (k.c >= ext + rv) { dir = 1; start = ext; ext = k.c; t0 = k.t; }
+      else if (k.c <= ext - rv) { dir = -1; start = ext; ext = k.c; t0 = k.t; }
       continue;
     }
     if (dir > 0) {
       if (k.c > ext) { ext = k.c; }
-      else if (k.c <= ext - rv) { cols.push({ t: t0, dir: 1, top: ext, bot: ext, end: ext - rv }); dir = -1; ext = k.c; t0 = k.t; }
+      else if (k.c <= ext - rv) { cols.push({ t: t0, dir: 1, st: start, top: Math.max(start, ext), bot: Math.min(start, ext), end: ext }); dir = -1; start = ext; ext = k.c; t0 = k.t; }
     } else {
       if (k.c < ext) { ext = k.c; }
-      else if (k.c >= ext + rv) { cols.push({ t: t0, dir: -1, top: ext, bot: ext, end: ext + rv }); dir = 1; ext = k.c; t0 = k.t; }
+      else if (k.c >= ext + rv) { cols.push({ t: t0, dir: -1, st: start, top: Math.max(start, ext), bot: Math.min(start, ext), end: ext }); dir = 1; start = ext; ext = k.c; t0 = k.t; }
     }
     if (cols.length > 2000) break;
   }
-  if (cols.length) cols.push({ t: t0, dir, top: dir > 0 ? ext : ext, bot: ext, end: ext, live: true });
+  if (cols.length) cols.push({ t: t0, dir, st: start, top: Math.max(start, ext), bot: Math.min(start, ext), end: ext, live: true });
   return cols;
 }
 function pnfCols(d, meta, atrs) {
   if (d.length < 20) return [];
-  let bx = 0; for (let i = d.length - 100; i < d.length; i++) if (atrs[i]) bx += atrs[i];
-  bx = Math.max(meta.tick, +(bx / 100 * 0.25).toPrecision(3));
+  let bx = 0, np = 0; for (let i = Math.max(0, d.length - 100); i < d.length; i++) if (atrs[i]) { bx += atrs[i]; np++; }
+  bx = Math.max(meta.tick, +((np ? bx / np : 0) * 0.25).toPrecision(3));
   const cols = []; let dir = 0, lo = Math.floor(d[0].c / bx), hi = lo;
   const toP = (n) => +(n * bx).toFixed(meta.digits + 2);
   for (const k of d) {
@@ -93,17 +95,20 @@ function pnfCols(d, meta, atrs) {
       else if (cb <= lo - 3) { dir = -1; lo = cb; hi = lo + 2; }
       continue;
     }
+    /* from ≤ to is guaranteed on both phases; a new column starts one box
+       past the previous extreme (standard P&F turn) */
     if (dir > 0) {
       if (cb > hi) { hi = cb; }
-      else if (cb <= hi - 3) { cols.push({ t: k.t, dir: 1, from: lo, to: hi }); dir = -1; lo = hi - 3; hi = lo - 0; hi = cb; }
+      else if (cb <= hi - 3) { cols.push({ t: k.t, dir: 1, from: lo, to: hi }); dir = -1; lo = cb; hi = hi - 1; }
     } else {
       if (cb < lo) { lo = cb; }
-      else if (cb >= lo + 3) { cols.push({ t: k.t, dir: -1, from: lo, to: hi }); dir = 1; hi = lo + 3; lo = cb; }
+      else if (cb >= lo + 3) { cols.push({ t: k.t, dir: -1, from: lo, to: hi }); dir = 1; hi = cb; lo = lo + 1; }
     }
     if (cols.length > 300) break;
   }
   if (cols.length) cols.push({ t: d[d.length - 1].t, dir, from: Math.min(lo, hi), to: Math.max(lo, hi), live: true });
-  cols.forEach(c => { c.pTop = toP(c.to + (c.dir > 0 ? 0.5 : 0)); c.pBot = toP(c.from - (c.dir > 0 ? 0 : 0.5)); });
+  /* top/bot mirror pTop/pBot so computeRanges scales the Y axis correctly */
+  cols.forEach(c => { c.pTop = toP(c.to + (c.dir > 0 ? 0.5 : 0)); c.pBot = toP(c.from - (c.dir > 0 ? 0 : 0.5)); c.top = c.pTop; c.bot = c.pBot; });
   return cols;
 }
 
@@ -265,14 +270,34 @@ class ChartPanel {
   iOfX(x) { return x / this.barW() + this.view.start - 0.5; }
   yP(pane, p) { const [lo, hi] = pane.range; return pane.y + (hi - p) / (hi - lo) * pane.h; }
   pAtY(pane, y) { const [lo, hi] = pane.range; return hi - (y - pane.y) / pane.h * (hi - lo); }
+  /* gap-safe time↔index mapping: Yahoo/ECB series skip weekends/holidays,
+     so a linear (t − t0) / tfMs drifts on every gap. Built per data change. */
+  _timeMap() {
+    const rd = this.getRData();
+    const last = rd.length ? rd[rd.length - 1].t : 0;
+    if (this._tm && this._tmRd === rd && this._tmLen === rd.length && this._tmLast === last) return this._tm;
+    const map = new Map(), times = new Array(rd.length);
+    for (let i = 0; i < rd.length; i++) { map.set(rd[i].t, i); times[i] = rd[i].t; }
+    this._tm = { map, times }; this._tmRd = rd; this._tmLen = rd.length; this._tmLast = last;
+    return this._tm;
+  }
+  /* fractional index for a timestamp: exact hit, interpolated inside a gap,
+     or extrapolated beyond the first/last bar */
+  _timeIdx(t) {
+    const { map, times } = this._timeMap();
+    const exact = map.get(t);
+    if (exact != null) return exact;
+    const n = times.length;
+    if (t <= times[0]) return (t - times[0]) / this.tfMs;
+    if (t >= times[n - 1]) return (n - 1) + (t - times[n - 1]) / this.tfMs;
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (times[mid] <= t) lo = mid; else hi = mid; }
+    return lo + (t - times[lo]) / (times[hi] - times[lo]);
+  }
   idxByTime(t) {
     const rd = this.getRData();
     if (!rd.length) return null;
-    if (!PRICE_TYPES.includes(this.type)) {
-      const t0 = rd[0].t;
-      const i = Math.round((t - t0) / this.tfMs);
-      return i;
-    }
+    if (!PRICE_TYPES.includes(this.type)) return Math.round(this._timeIdx(t));
     let best = null, bd = Infinity;
     for (let i = 0; i < rd.length; i++) { const d = Math.abs(rd[i].t - t); if (d < bd) { bd = d; best = i; } }
     return best;
@@ -280,14 +305,16 @@ class ChartPanel {
   timeByIdx(i) {
     const rd = this.getRData();
     if (i >= 0 && i < rd.length) return rd[Math.round(i)].t;
-    if (!PRICE_TYPES.includes(this.type) && rd.length) return rd[0].t + i * this.tfMs;
+    if (!PRICE_TYPES.includes(this.type) && rd.length) {
+      i = Math.round(i);
+      return i < 0 ? rd[0].t + i * this.tfMs : rd[rd.length - 1].t + (i - (rd.length - 1)) * this.tfMs;
+    }
     return null;
   }
   xOfTime(t) {
     if (PRICE_TYPES.includes(this.type)) { const i = this.idxByTime(t); return i == null ? null : this.xOfI(i); }
     const rd = this.getRData(); if (!rd.length) return null;
-    const i = (t - rd[0].t) / this.tfMs;
-    return this.xOfI(i);
+    return this.xOfI(this._timeIdx(t));
   }
 
   /* ---------- view ---------- */

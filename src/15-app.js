@@ -460,11 +460,13 @@ TM.selftest = {
       }
       A('LuxAlgo trendlines port = bar-by-bar Pine emulation', bad === 0 && breaks > 20 && pts > 1000, bad + ' mismatches, ' + breaks + ' breaks, ' + pts + ' points');
     }
-    /* 17 alert evaluation */
+    /* 17 alert evaluation — the DEMO-series guard must skip simulated data */
     const a1 = { sym: 'BTCUSDT', tf: '15m', type: 'price_above', params: { price: 0.01 }, cooldown: 1 };
     TM.data._seriesCache.set('BTCUSDT|15m', { candles: demo, mode: 'demo', ts: Date.now() });
-    return TM.alerts.evaluate(a1).then(ev => {
-      A('Alert price_above evaluates', ev.hit === true);
+    return TM.alerts.evaluate(a1).then(evDemo => {
+      TM.data._seriesCache.set('BTCUSDT|15m', { candles: demo, mode: 'live', ts: Date.now() });
+      return TM.alerts.evaluate(a1).then(ev => {
+        A('Alert skips DEMO series, fires on live', evDemo.hit === false && ev.hit === true);
       /* 18 i18n keys */
       const domKeys = new Set(TM.$$('[data-i18n]').map(n => n.dataset.i18n));
       const missing = Array.from(domKeys).filter(k => TM.t(k) === k);
@@ -571,6 +573,54 @@ TM.selftest = {
       const viaRelay = TM.Yahoo.buildUrl('AAPL', '1d', '5d');
       TM.store.set('relayUrl', relayBak);
       A('Relay URL builder', direct.indexOf('https://query1.finance.yahoo.com/v8/finance/chart/AAPL') === 0 && viaRelay.indexOf('http://127.0.0.1:8787/?q=') === 0 && viaRelay.indexOf(encodeURIComponent('https://query1.finance.yahoo.com')) > 0);
+      /* 36 wave-1: MACD signal unbiased (EMA seeded from first valid value) */
+      const ramp = Array.from({ length: 120 }, (_, i) => 0.5 * i);
+      const mcW = math.macd(ramp, 12, 26, 9);
+      A('MACD signal unbiased on ramp', mcW.signal[34] != null && Math.abs(mcW.signal[34] - 3.5) < 0.2, 'signal=' + mcW.signal[34]);
+      /* 37 wave-1: stochastic %K smoothing actually applied, %D from smoothed K */
+      const stD = Array.from({ length: 40 }, (_, i) => ({ t: i * 60000, o: 100, h: i % 2 ? 120 : 101, l: i % 2 ? 100 : 80, c: i % 2 ? 119 : 81, v: 1 }));
+      const s1 = math.stoch(stD, 14, 1, 3), s3 = math.stoch(stD, 14, 3, 3);
+      A('Stochastic %K smooth applied', JSON.stringify(s1.k) !== JSON.stringify(s3.k) && s3.d[39] != null && Math.abs(s3.d[39] - (s3.k[37] + s3.k[38] + s3.k[39]) / 3) < 1e-9);
+      /* 38 wave-1: Chikou stored as closes — the registry offset −26 does the lag */
+      const icd = TM.ind.list.ichimoku.compute(stD, { t: 9, k: 26, b: 52 });
+      const chik = icd.lines[4];
+      A('Chikou display[p] = close[p+26]', chik.offset === -26 && chik.data[26] === stD[26].c && chik.data[39] === stD[39].c);
+      /* 39 wave-1: gap-safe time↔index mapping over weekend gaps */
+      try {
+        const stHost = document.createElement('div');
+        const stPanel = new TM.ChartPanel(stHost, 'st-tm', { symbol: 'AAPL', tf: '1d', type: 'candles' });
+        const wdays = [14, 15, 16, 17, 20, 21, 22, 23, 24, 27].map((d, i) => ({ t: Date.UTC(2026, 11, d, 21), o: 100 + i, h: 101 + i, l: 99 + i, c: 100.5 + i, v: 1 }));
+        stPanel.setSeries(wdays, 'demo');
+        A('idxByTime exact across weekend gaps', stPanel.idxByTime(wdays[4].t) === 4 && stPanel.idxByTime(wdays[9].t) === 9);
+        A('idxByTime nearest inside a gap', stPanel.idxByTime(wdays[3].t + 2.6 * 86400000) === 4);
+        A('xOfTime gap-safe', Math.abs(stPanel.xOfTime(wdays[7].t) - stPanel.xOfI(7)) < 1e-9);
+        A('timeByIdx beyond last anchors at last bar', stPanel.timeByIdx(12) === wdays[9].t + 3 * 86400000);
+        stPanel.destroy();
+      } catch (e) { A('Gap-safe time map', false, e.message); }
+      /* 40 wave-1: P&F columns ordered + Kagi columns span start→tip */
+      try {
+        const trD = Array.from({ length: 120 }, (_, i) => { const c = 100 + Math.sin(i / 7) * 8 + i * 0.05; return { t: i * 60000, o: c, h: c + 1, l: c - 1, c, v: 1 }; });
+        const pfHost = document.createElement('div');
+        const pfPanel = new TM.ChartPanel(pfHost, 'st-pf', { symbol: 'AAPL', tf: '1d', type: 'pnf' });
+        pfPanel.setSeries(trD, 'demo');
+        const pfCols = pfPanel.getRData();
+        A('P&F columns ordered (from ≤ to)', pfCols.length > 3 && pfCols.every(c => c.from <= c.to));
+        pfPanel.type = 'kagi';
+        const kgCols = pfPanel.getRData();
+        A('Kagi columns span start→tip', kgCols.length > 2 && kgCols.every(c => c.bot <= c.end && c.end <= c.top));
+        pfPanel.destroy();
+      } catch (e) { A('Chart-type geometry', false, e.message); }
+      /* 41 wave-1: backtest fills SL and the final close with slippage */
+      const btD = Array.from({ length: 30 }, (_, i) => ({ t: i * 60000, o: 100, h: 100.5, l: 99.5, c: 100, v: 1 }));
+      btD[5] = { t: 5 * 60000, o: 100, h: 100.5, l: 90, c: 95, v: 1 };
+      const btR = TM.bt.run(btD, { kind: 'script', cmds: [{ i: 1, action: 'entry', id: 'L', dir: 'long', sl: 99 }] }, { capital: 10000, slippage: 1, commission: 0 });
+      const slT = btR.trades[0];
+      A('Backtest SL fills with slippage', slT && slT.reason === 'SL' && Math.abs(slT.exit - 99 * 0.99) < 1e-9, 'exit=' + (slT && slT.exit));
+      /* 42 wave-1: leveraged blow-up liquidates the position */
+      const btD2 = Array.from({ length: 30 }, (_, i) => ({ t: i * 60000, o: 100, h: 100.5, l: 99.5, c: 100, v: 1 }));
+      btD2[5] = { t: 5 * 60000, o: 100, h: 100.5, l: 97, c: 98, v: 1 };
+      const btR2 = TM.bt.run(btD2, { kind: 'script', cmds: [{ i: 1, action: 'entry', id: 'L', dir: 'long' }] }, { capital: 10000, slippage: 0.02, commission: 0, sizing: 'pct', qtyPct: 100, leverage: 100, slMult: 50, tpR: 2 });
+      A('Leveraged blow-up liquidates', btR2.trades.some(t => t.reason === 'liq') && btR2.metrics.net <= 0);
       /* summary */
       const pass = this.results.filter(r => r.ok).length;
       TM.log('[selftest] ' + pass + '/' + this.results.length + ' passed', pass === this.results.length ? 'info' : 'warn');
@@ -579,6 +629,7 @@ TM.selftest = {
         TM.openModal({ title: 'Self-test report — ' + pass + '/' + this.results.length, icon: 'flask', body: rows, wide: true });
       }
       return { pass, total: this.results.length };
+      });
     });
   }
 };

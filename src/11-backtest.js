@@ -109,6 +109,7 @@ TM.bt = {
     const commF = opts.commission / 100, slipF = opts.slippage / 100;
 
     const openPos = (bar, cm) => {
+      if (cash <= 0) return; /* account blown — no new exposure */
       const side = cm.dir === 'short' ? -1 : 1;
       const fill = bar.o * (1 + side * slipF);
       const notional = opts.sizing === 'pct' ? (cash * opts.qtyPct / 100) * opts.leverage : opts.fixedQty * fill;
@@ -144,10 +145,11 @@ TM.bt = {
       }
       /* then intrabar exits, INCLUDING the bar the position was opened on */
       if (pos) {
-        /* 1) stop loss (conservative: SL checked first) */
+        /* 1) stop loss (conservative: SL checked first). A stop is a market
+           order: it fills at the stop (or the worse gap open) PLUS slippage */
         if (pos.sl != null) {
-          if (pos.side === 1 && bar.l <= pos.sl) closePos(bar, Math.min(pos.sl, bar.o), 'SL');
-          else if (pos.side === -1 && bar.h >= pos.sl) closePos(bar, Math.max(pos.sl, bar.o), 'SL');
+          if (pos.side === 1 && bar.l <= pos.sl) closePos(bar, Math.min(pos.sl, bar.o) * (1 - slipF), 'SL');
+          else if (pos.side === -1 && bar.h >= pos.sl) closePos(bar, Math.max(pos.sl, bar.o) * (1 + slipF), 'SL');
         }
         /* 2) take profit levels: first TPs close 50% each, the last closes the rest */
         if (pos && pos.tp.length) {
@@ -171,8 +173,13 @@ TM.bt = {
       }
       const unreal = pos ? (bar.c - pos.entry) * pos.qty * pos.side : 0;
       equity[i] = cash + unreal;
+      /* margin call: leveraged positions are wiped out when equity is gone */
+      if (pos && equity[i] <= 0) {
+        closePos(bar, bar.c * (1 - pos.side * slipF), 'liq');
+        equity[i] = cash;
+      }
     }
-    if (pos) { closePos(candles[N - 1], candles[N - 1].c, 'end'); }
+    if (pos) { closePos(candles[N - 1], candles[N - 1].c * (1 - pos.side * slipF), 'end'); }
     if (N) equity[N - 1] = cash;
 
     /* metrics */

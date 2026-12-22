@@ -165,6 +165,7 @@ plotshape(sell, "SELL", style=triangledown, color="red")
         this.input.selectionStart = this.input.selectionEnd = s + 4;
         this.paint(); return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); this.run(); return; }
       if (e.key === 'Enter') {
         const s = this.input.selectionStart;
         const line = this.input.value.slice(0, s).split('\n').pop();
@@ -175,7 +176,6 @@ plotshape(sell, "SELL", style=triangledown, color="red")
         this.input.selectionStart = this.input.selectionEnd = s + 1 + ind.length + extra.length;
         this.paint(); return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); this.run(); return; }
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) { e.preventDefault(); this.save(); return; }
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) setTimeout(() => this.complete(), 10);
       if (e.key === 'Escape') this.cmp.style.display = 'none';

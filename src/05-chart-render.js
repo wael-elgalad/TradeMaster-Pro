@@ -131,7 +131,7 @@ Object.assign(ChartPanel.prototype, {
       rd.forEach((col, i) => {
         if (i >= i1 || i < i0 - 2) return;
         const x = this.xOfI(i);
-        const start = i === 0 ? col.top : (rd[i - 1] ? rd[i - 1].end : col.top);
+        const start = i === 0 ? (col.st != null ? col.st : col.top) : (rd[i - 1] ? rd[i - 1].end : col.top);
         ctx.strokeStyle = col.dir > 0 ? pal.up : pal.down;
         ctx.beginPath(); ctx.moveTo(x, yP(start)); ctx.lineTo(x, yP(col.end)); ctx.stroke();
         if (prevX != null) { ctx.beginPath(); ctx.moveTo(prevX, yP(start)); ctx.lineTo(x, yP(start)); ctx.stroke(); }

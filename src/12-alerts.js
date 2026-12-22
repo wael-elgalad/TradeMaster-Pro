@@ -7,7 +7,6 @@
 TM.alerts = {
   list: TM.store.get('alerts', []),
   notifs: TM.store.get('notifs', []),
-  _state: {},   // id -> {armed, lastFired}
   _timer: null,
 
   save() { TM.store.set('alerts', this.list); TM.bus.emit('alerts'); },
@@ -41,8 +40,15 @@ TM.alerts = {
   ],
 
   async evaluate(a) {
-    const { candles } = await TM.data.getSeries(a.sym, a.tf);
+    const got = await TM.data.getSeries(a.sym, a.tf);
+    const candles = got.candles;
     if (!candles.length || candles.length < 30) return { hit: false };
+    /* never fire real notifications on simulated prices: when the provider is
+       unreachable the series silently degrades to demo — skip instead */
+    if (got.mode === 'demo') {
+      if (!a._demoWarned) { a._demoWarned = true; TM.log('[alert] skipped (DEMO series): ' + this.describe(a), 'warn'); }
+      return { hit: false };
+    }
     const last = candles[candles.length - 1], prev = candles[candles.length - 2];
     const cl = candles.map(k => k.c);
     const math = TM.ind.math;
@@ -96,6 +102,25 @@ TM.alerts = {
         return { hit: true, seenT: z.t, desc: (z.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + TM.fmt.price(z.price, SYM_MAP[a.sym].digits) + ' · SL ' + TM.fmt.price(z.sl, SYM_MAP[a.sym].digits) + ' · TP1 ' + TM.fmt.price(z.tp1, SYM_MAP[a.sym].digits) };
       }
       case 'script': {
+        /* preferred: re-run the saved script on the alert's own series, so the
+           alert survives tab/layout changes (params.scriptId set at creation) */
+        if (a.params.scriptId != null && TM.ui.script && typeof TM.ui.script.list === 'function') {
+          const rec = TM.ui.script.list().find(s => s.id === a.params.scriptId);
+          if (rec && rec.code) {
+            const key = rec.code.length + '|' + rec.code.slice(-40) + '|' + candles.length + '|' + last.t;
+            let c = this._scriptCache[a.id];
+            if (!c || c.key !== key) {
+              const { ast, errs } = TM.script.compile(rec.code);
+              if (errs.length || !ast) return { hit: false };
+              const { out, errors } = TM.script.run(ast, candles, { tfMin: TM.TF_MIN[a.tf] });
+              if (errors.length) return { hit: false };
+              c = this._scriptCache[a.id] = { key, conds: out.alerts.map(x => ({ title: x.title, last: x.last })) };
+            }
+            const cond = c.conds.find(x => x.title === a.params.title);
+            return { hit: !!(cond && cond.last), desc: a.params.title || 'script condition' };
+          }
+        }
+        /* legacy fallback: panel-registered conditions (needs the chart open) */
         const panel = TM.charts && TM.charts.panels.find(p => p.symbol === a.sym && p.tf === a.tf);
         if (!panel || !panel._scriptConds) return { hit: false };
         const cond = panel._scriptConds.find(c => c.title === a.params.title);
@@ -105,6 +130,7 @@ TM.alerts = {
     }
   },
   _sigCache: {},
+  _scriptCache: {},
   _seriesSignals(a, candles) {
     const key = candles.length + '|' + candles[candles.length - 1].t;
     const c = this._sigCache[a.id];
@@ -124,22 +150,24 @@ TM.alerts = {
   async _checkList() {
     for (const a of this.list) {
       if (a.active === false) continue;
-      const st = this._state[a.id] || (this._state[a.id] = { armed: true });
+      /* armed state lives ON the alert (persisted) — a volatile map re-fired
+         every condition-holding alert after each reload */
+      const armed = a.armed !== false;
       const cd = (a.cooldown || 5) * 60000;
       if (a.lastFired && Date.now() - a.lastFired < cd) continue;
       let res;
       try { res = await this.evaluate(a); } catch (e) { continue; }
       if (!res) continue;
       /* signal alerts de-duplicate by bar time, the others by re-arming */
-      if (res.hit && (st.armed || a.type === 'signal')) {
-        st.armed = false;
+      if (res.hit && (armed || a.type === 'signal')) {
+        a.armed = false;
         if (res.seenT != null) a.seenT = res.seenT;
         a.lastFired = Date.now();
         this.save();
-        const ser = TM.data._seriesCache.get(a.sym + '|' + a.tf);
-        this.fire(a, res.desc + (ser && ser.mode === 'demo' ? ' · ' + TM.t('demo_tag') : ''));
-      } else if (!res.hit) {
-        st.armed = true;
+        this.fire(a, res.desc);
+      } else if (!res.hit && !armed) {
+        a.armed = true;
+        this.save();
       }
     }
   },
@@ -212,7 +240,20 @@ TM.ui.alertModal = function (preset) {
     } else if (t === 'pct_change') pWrap.appendChild(inp('%', 'al-pct', 2));
     else if (t === 'rsi_above' || t === 'rsi_below') pWrap.appendChild(inp('RSI', 'al-rsi', 70));
     else if (t === 'volume_above') pWrap.appendChild(inp('× avg', 'al-mult', 2));
-    else pWrap.appendChild(TM.el('div', { class: 'hint', text: t === 'script' ? 'Pick a condition registered by your last script run.' : 'No extra parameters.' }));
+    else if (t === 'script') {
+      const p = TM.charts && TM.charts.active();
+      const inst = p && p.indicators.find(x => x.type === 'script');
+      const conds = p && p._scriptConds ? p._scriptConds : [];
+      if (inst && conds.length) {
+        pWrap.appendChild(TM.el('div', { class: 'field' }, TM.el('label', { text: TM.t('alert_condition') }),
+          TM.el('select', { id: 'al-cond', style: 'height:32px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 8px;width:100%' },
+            conds.map(c => TM.el('option', { value: c.title, text: c.title })))));
+        pWrap.appendChild(TM.el('div', { class: 'hint', style: 'margin-top:6px', text: TM.t('alert_script_note') }));
+      } else {
+        pWrap.appendChild(TM.el('div', { class: 'hint', text: TM.t('alert_script_none') }));
+      }
+    }
+    else pWrap.appendChild(TM.el('div', { class: 'hint', text: 'No extra parameters.' }));
   };
   typeSel.addEventListener('change', renderParams);
   renderParams();
@@ -230,11 +271,25 @@ TM.ui.alertModal = function (preset) {
   const ok = TM.el('button', { class: 'btn primary', text: TM.t('add'), onclick: () => {
     const t = typeSel.value;
     const params = {};
-    if (t === 'price_above' || t === 'price_below') params.price = +TM.$('#al-price', body).value;
-    if (t === 'pct_change') params.pct = +TM.$('#al-pct', body).value;
-    if (t === 'rsi_above' || t === 'rsi_below') params.level = +TM.$('#al-rsi', body).value;
-    if (t === 'volume_above') params.mult = +TM.$('#al-mult', body).value;
-    if (t === 'script') params.title = (TM.charts.active() && TM.charts.active()._scriptConds && TM.charts.active()._scriptConds[0]) ? TM.charts.active()._scriptConds[0].title : 'condition';
+    /* a blank numeric field parses to 0, which would make the alert fire
+       immediately and forever — validate before creating */
+    const need = (id, max) => {
+      const v = +TM.$(id, body).value;
+      if (!isFinite(v) || v <= 0 || (max != null && v > max)) { TM.toast(TM.t('alert_bad_param'), 'warn', 5000); return null; }
+      return v;
+    };
+    if (t === 'price_above' || t === 'price_below') { const v = need('#al-price'); if (v == null) return; params.price = v; }
+    if (t === 'pct_change') { const v = need('#al-pct'); if (v == null) return; params.pct = v; }
+    if (t === 'rsi_above' || t === 'rsi_below') { const v = need('#al-rsi', 99.9); if (v == null) return; params.level = v; }
+    if (t === 'volume_above') { const v = need('#al-mult'); if (v == null) return; params.mult = v; }
+    if (t === 'script') {
+      const p = TM.charts && TM.charts.active();
+      const inst = p && p.indicators.find(x => x.type === 'script');
+      const sel = TM.$('#al-cond', body);
+      if (!inst || !sel) { TM.toast(TM.t('alert_script_none'), 'warn', 5000); return; }
+      params.title = sel.value;
+      params.scriptId = inst.scriptId;
+    }
     const ch = TM.$$('.switch-row input', body).map(i => i.checked);
     if (ch[1] && 'Notification' in window && Notification.permission === 'default') TM.alerts.requestBrowser();
     if (ch[2] && !TM.push.enabled()) { TM.toast(TM.t('push_need_cfg'), 'warn', 6000); }
