@@ -47,9 +47,16 @@ const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const walk = [];
 for (let i = 0; i < 700; i++) { const o = px, c = o * (1 + (rnd() - 0.5) * 0.012); walk.push({ t: 1700000100000 + i * 900000, o, c, h: Math.max(o, c) * (1 + rnd() * 0.003), l: Math.min(o, c) * (1 - rnd() * 0.003), v: 100 + rnd() * 200 }); px = c; }
 let feed = walk.slice(0, 600), pushes = [], pushStatus = 201, binanceHits = 0;
+let relayHits = 0, yFeed = walk.slice(0, 600).map((k) => ({ ...k }));
 globalThis.fetch = async (url, init) => {
   url = String(url);
   if (url.startsWith('https://data-api.binance.vision/api/v3/klines')) { binanceHits++; return new Response(JSON.stringify(feed.map((k) => [k.t, k.o, k.h, k.l, k.c, k.v])), { status: 200 }); }
+  if (url.startsWith('https://yahoo-relay.waeldev.workers.dev/?q=')) {
+    relayHits++;
+    const q = decodeURIComponent(url.slice('https://yahoo-relay.waeldev.workers.dev/?q='.length));
+    if (!/^https:\/\/query[12]\.finance\.yahoo\.com\/v8\/finance\/chart\//.test(q)) return new Response(JSON.stringify({ chart: { result: null, error: 'forbidden' } }), { status: 403 });
+    return new Response(JSON.stringify({ chart: { result: [{ meta: { currency: 'USD' }, timestamp: yFeed.map((k) => Math.floor(k.t / 1000)), indicators: { quote: [{ open: yFeed.map((k) => k.o), high: yFeed.map((k) => k.h), low: yFeed.map((k) => k.l), close: yFeed.map((k) => k.c), volume: yFeed.map((k) => k.v) }] } }], error: null } }), { status: 200 });
+  }
   if (url.startsWith('https://fcm.googleapis.com/')) { pushes.push({ url, headers: init.headers, body: init.body }); return new Response('', { status: pushStatus }); }
   throw new Error('unexpected fetch ' + url);
 };
@@ -128,6 +135,25 @@ console.log('Cron');
   await call('/sync', { subscription: sub, alerts: [A({ id: 'x1', params: { price: 1e9 } }), A({ id: 'x2', type: 'price_below', params: { price: 1 } }), A({ id: 'x3', type: 'rsi_above', params: { level: 99 } })] });
   await runCron(env, 5e12);
   T('one Binance request per symbol/timeframe', binanceHits === 1, String(binanceHits));
+}
+console.log('Yahoo alerts (server-side stocks / gold / FX)');
+{
+  const al = await import('../src/alerts.js');
+  const YQ = 'https://query1.finance.yahoo.com/v8/finance/chart/XAUUSD%3DF?interval=15m&range=60d&includePrePost=false';
+  T('yahoo URL whitelist: canonical rebuild, extra params dropped', al.yahooUrlOf({ meta: { yq: 'https://query2.finance.yahoo.com/v8/finance/chart/%5EGSPC?interval=1h&range=6mo&includePrePost=false&evil=1' } }) === 'https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?interval=1h&range=6mo&includePrePost=false');
+  T('yahoo URL whitelist: foreign host and bogus interval rejected', al.yahooUrlOf({ meta: { yq: 'https://evil.example/x?interval=15m&range=60d' } }) == null && al.yahooUrlOf({ meta: { yq: YQ.replace('interval=15m', 'interval=999x') } }) == null);
+  mk(); pushes = []; relayHits = 0;
+  const last = walk[599].c;
+  const r = await call('/sync', { subscription: sub, alerts: [
+    A({ id: 'y1', sym: 'XAUUSD', type: 'price_above', params: { price: last * 0.9 }, label: 'Alert — XAUUSD', meta: { src: 'yahoo', digits: 2, yq: YQ } }),
+    A({ id: 'y2', sym: 'AAPL', tf: '45m', type: 'price_above', params: { price: 1 }, meta: { src: 'yahoo', digits: 2, yq: 'https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=15m&range=60d&includePrePost=false', yag: 3 } }),
+    A({ id: 'y3', sym: 'EVIL', type: 'price_above', params: { price: 1 }, meta: { src: 'yahoo', digits: 2, yq: 'https://evil.example/x?interval=15m&range=60d' } }),
+  ] });
+  const j = await r.json();
+  T('yahoo alerts sync: gold + aggregated TF accepted, bad URL flagged', j.count === 3 && !j.unsupported.includes('y1') && !j.unsupported.includes('y2') && j.unsupported.join() === 'y3', JSON.stringify(j));
+  yFeed = walk.slice(0, 600).map((k) => ({ ...k }));
+  const s = await runCron(env, 6e12);
+  T('yahoo alert evaluated via the relay and pushed', s.fired >= 1 && pushes.some((p) => JSON.parse(decrypt(p.body)).tag === 'y1') && relayHits >= 1, JSON.stringify(s) + ' relayHits=' + relayHits);
 }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
