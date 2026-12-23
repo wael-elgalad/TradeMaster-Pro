@@ -497,7 +497,10 @@ Object.assign(ChartPanel.prototype, {
     const srcBadge = '<span class="lg-src ' + (this.mode === 'live' ? 'b-live' : 'b-demo') + '">' + srcTxt + '</span>';
     let h = this.symbol + ' · ' + this.tf + ' · ' + TM.t(CT_LABEL[this.type]) + ' ' + srcBadge + ' ';
     h += '<span class="' + (up ? 'up' : 'down') + '">O ' + TM.fmt.price(k.o, dec) + '  H ' + TM.fmt.price(k.h, dec) + '  L ' + TM.fmt.price(k.l, dec) + '  C ' + TM.fmt.price(k.c, dec) + '  ' + TM.fmt.pct(chg) + (k.v ? '  V ' + TM.fmt.smart(k.v) : '') + '</span>';
-    this.lgMain.innerHTML = h;
+    /* DOM writes only when the content actually changed — _legend() runs on
+       every pointermove frame, and identical innerHTML assignments still cost
+       parse + layout (gear/x act via the sidebar, so no listeners live here) */
+    if (h !== this._lgMainHtml) { this.lgMain.innerHTML = h; this._lgMainHtml = h; }
     /* indicator rows */
     let rows = '';
     for (const ind of this.indicators) {
@@ -515,6 +518,6 @@ Object.assign(ChartPanel.prototype, {
       rows += '<span class="lg-ind" data-ind="' + TM.htmlSafe(ind.id) + '"><b style="color:' + TM.cssColor(res.lines[0] && res.lines[0].color, pal.accent) + '">' + TM.htmlSafe(ind.title || def.name) + '</b> ' + vals +
         '<span class="lg-gear" data-act="gear">' + TM.icon('gear', 10) + '</span><span class="lg-x" data-act="del">' + TM.icon('x', 10) + '</span></span>';
     }
-    this.lgRows.innerHTML = rows;
+    if (rows !== this._lgRowsHtml) { this.lgRows.innerHTML = rows; this._lgRowsHtml = rows; }
   }
 });
