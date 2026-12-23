@@ -1,0 +1,87 @@
+# CI/CD for the trademaster-push alert worker.
+# On every push touching the app sources (engine inputs) or the worker itself:
+#   1. Rebuild src/engine.generated.js from the app's own modules (no drift possible)
+#   2. Run the worker test suite (82 tests)
+#   3. Commit the regenerated engine back (keeps the repo in sync, [skip ci] avoids loops)
+#   4. Deploy to Cloudflare — ONLY when secrets are configured AND wrangler.toml is
+#      production-complete (guards below; until then tests/sync still run and stay green).
+# One-time activation steps: workers/push/CI-SETUP-AR.md
+name: Deploy push worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "workers/push/**"
+      - ".github/workflows/deploy-workers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-push
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: workers/push/package-lock.json
+
+      - name: Build server engine from app sources
+        working-directory: workers/push
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build-engine
+
+      - name: Run worker tests
+        working-directory: workers/push
+        run: npm test
+
+      - name: Commit regenerated engine (if changed)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain -- workers/push/src/engine.generated.js)" ]; then
+            git add workers/push/src/engine.generated.js
+            git commit -m "ci: regenerate server engine from app src [skip ci]"
+            git push
+            echo "::notice::engine.generated.js was stale — regenerated and committed. This is exactly the drift this workflow prevents."
+          else
+            echo "engine.generated.js already in sync"
+          fi
+
+      - name: Guard — wrangler.toml must be production-complete before any deploy
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        working-directory: workers/push
+        run: |
+          ok=1
+          if grep -q "PUT_YOUR_KV_NAMESPACE_ID_HERE" wrangler.toml; then
+            echo "::error::wrangler.toml still has the KV placeholder — put the real SUBS namespace id there first (workers/push/CI-SETUP-AR.md, step 1)"
+            ok=0
+          fi
+          if grep -q 'ALLOWED_ORIGIN = ""' wrangler.toml; then
+            echo "::notice::ALLOWED_ORIGIN is empty — the worker will answer any origin (current live behavior). Fill it with your site URL to restrict (CI-SETUP-AR.md, step 1)."
+          fi
+          if [ "$ok" = "0" ]; then exit 1; fi
+
+      - name: Deploy to Cloudflare Workers
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/push
+          command: deploy
+
+      - name: Deploy inactive (secrets not configured yet)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN == '' || secrets.CLOUDFLARE_ACCOUNT_ID == '' }}
+        run: echo "::notice::Tests and engine sync ran OK. Deploy stays inactive until the CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID secrets are added — one-time steps in workers/push/CI-SETUP-AR.md."
