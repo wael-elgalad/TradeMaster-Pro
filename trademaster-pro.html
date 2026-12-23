@@ -6432,10 +6432,21 @@ TM.push = {
   buildAlerts() {
     return TM.alerts.list.filter(a => a.channels && a.channels.push).map(a => {
       const m = SYM_MAP[a.sym] || {};
+      const meta = { src: m.src || 'other', digits: m.digits == null ? 2 : m.digits };
+      /* Yahoo symbols run on the server too: hand it the chart URL built by the
+         same provider code the app charts with (the server re-validates it) */
+      if (m.src === 'yahoo' && m.y) {
+        const iv = TM.YAHOO_TF[a.tf], rg = TM.YAHOO_POLL[a.tf] || TM.YAHOO_RANGE[a.tf];
+        if (iv && rg) {
+          meta.yq = TM.Yahoo.yahooUrl(m.y, iv, rg);
+          const ag = TM.YAHOO_AGG[a.tf];
+          if (ag) meta.yag = ag[0];
+        }
+      }
       return {
         id: a.id, sym: a.sym, tf: a.tf, type: a.type, params: a.params || {}, cooldown: a.cooldown || 5, note: a.note || '',
         label: TM.t('alert_fired') + ' — ' + TM.alerts.describe(a), active: a.active !== false,
-        meta: { src: m.src || 'other', digits: m.digits == null ? 2 : m.digits }
+        meta
       };
     });
   },
@@ -6518,7 +6529,11 @@ TM.ui.pushModal = function () {
   const body = TM.el('div', {},
     fld(TM.t('push_url'), 'push-url', P.cfg.url, 'text', 'https://trademaster-push.<name>.workers.dev'),
     fld(TM.t('push_key'), 'push-key', P.cfg.key, 'password'),
-    TM.el('div', { class: 'hint', style: 'margin-top:4px', text: TM.t('push_hint') }), st);
+    TM.el('div', { class: 'hint', style: 'margin-top:4px', text: TM.t('push_hint') }),
+    TM.el('label', { class: 'switch-row', style: 'margin-top:12px' },
+      TM.el('input', { type: 'checkbox', checked: TM.store.get('alertBg', true), onchange: (e) => { TM.store.set('alertBg', e.target.checked); TM.toast(TM.t(e.target.checked ? 'alert_bg_on' : 'alert_bg_off'), e.target.checked ? 'ok' : 'warn', 5000); } }),
+      TM.el('span', { class: 'sw' }), TM.el('span', { text: TM.t('alert_bg') })),
+    st);
   const enable = TM.el('button', { class: 'btn primary', text: TM.t('push_enable'), onclick: run(() => P.enable(), TM.t('push_on')) });
   const test = TM.el('button', { class: 'btn ghost', text: TM.t('test_notif'), onclick: run(() => P.test(), TM.t('push_sent')) });
   const off = TM.el('button', { class: 'btn ghost', text: TM.t('push_disable'), onclick: run(() => P.disable(), TM.t('push_off')) });
