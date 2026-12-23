@@ -10,110 +10,176 @@ TM.signals = {
   MIN_GAP: 5,
 
   /* Every value at index i below is built from bars 0..i only, so a past
-     signal is identical to what was visible when that bar closed. */
+     signal is identical to what was visible when that bar closed.
+
+     Performance: the three pipeline stages (_pre/_ctx/_htf) are computed over
+     CLOSED bars only and cached under the closed-bar identity, while the
+     forming bar contributes just its own cheap values on every tick batch —
+     a 6000-candle panel no longer rebuilds the whole pipeline ~every 900 ms
+     while ticks stream (historical values stay byte-identical). */
   _tfMs(panel) { return panel.tfMs || TM.TF_MS[panel.tf]; },
-  _key(panel) { const d = panel.data, k = d[d.length - 1]; return [panel.rev, panel.tf, d.length, d[0].t, k.h, k.l, k.c, k.v].join('|'); },
+  _histKey(panel) {
+    const d = panel.data;
+    return [panel._dataId || 0, panel.tf, d.length - 1, d[0].t, d[d.length - 2].t].join('|');
+  },
 
   _htfCache(panel) {
-    const key = this._key(panel);
-    if (panel._htf && panel._htfKey === key) return panel._htf;
+    const key = this._histKey(panel);
+    if (panel._htf && panel._htfKey === key) return this._htfLive(panel);
     const f = 4, d = panel.data, tf = this._tfMs(panel);
-    const d4 = TM.aggregate(d, f, tf);
+    const d4 = TM.aggregate(d.slice(0, d.length - 1), f, tf);
     const closes = d4.map(k => k.c);
     const e21 = ema(closes, 21), e50 = ema(closes, 50);
     /* last higher-timeframe candle already CLOSED at the close of bar i */
     const at = new Array(d.length);
     let j = -1;
-    for (let i = 0; i < d.length; i++) {
+    for (let i = 0; i < d.length - 1; i++) {
       while (j + 1 < d4.length && d4[j + 1].t + f * tf <= d[i].t + tf) j++;
       at[i] = j;
     }
     panel._htf = { d4, e21, e50, at };
     panel._htfKey = key;
-    return panel._htf;
+    return this._htfLive(panel);
+  },
+
+  /* forming bar only: merge its epoch bucket exactly (factor 4) and extend
+     the HTF EMA arrays incrementally — no history rebuild on ticks */
+  _htfLive(panel) {
+    const f = 4, d = panel.data, tf = this._tfMs(panel);
+    const h = panel._htf, step = f * tf, n = d.length;
+    const bt = Math.floor(d[n - 1].t / step) * step;
+    let a = n - 1;
+    while (a > 0 && Math.floor(d[a - 1].t / step) * step === bt) a--;
+    const bk = { t: bt, o: d[a].o, h: d[a].h, l: d[a].l, c: d[a].c, v: d[a].v };
+    for (let i = a + 1; i < n; i++) { const k = d[i]; bk.h = Math.max(bk.h, k.h); bk.l = Math.min(bk.l, k.l); bk.c = k.c; bk.v += k.v; }
+    const m = h.d4.length, mi = h.d4[m - 1] && h.d4[m - 1].t === bt ? m - 1 : m;
+    if (mi === m) { h.d4.push(bk); }
+    else { h.d4[mi] = bk; }
+    /* EMA seeding needs the SMA of the first n closes — recompute fully in the
+       warmup zone, extend incrementally (exact same recursion) afterwards */
+    if (mi === 0 || h.e21[mi - 1] == null) {
+      const closes = h.d4.map(k => k.c);
+      h.e21 = ema(closes, 21); h.e50 = ema(closes, 50);
+    } else {
+      h.e21[mi] = bk.c * (2 / 21) + h.e21[mi - 1] * (1 - 2 / 21);
+      h.e50[mi] = bk.c * (2 / 50) + h.e50[mi - 1] * (1 - 2 / 50);
+    }
+    h.at[n - 1] = mi;
+    return h;
   },
 
   _ctx(panel) {
-    const key = this._key(panel);
-    if (panel._ctxC && panel._ctxKey === key) return panel._ctxC;
+    const key = this._histKey(panel);
+    if (panel._ctxC && panel._ctxKey === key) return this._ctxLive(panel);
     const d = panel.data, atr = this._pre(panel).atr, tf = this._tfMs(panel);
+    const st = { trend: 0, lastSH: null, lastSL: null, ev: null, obs: [], fvgs: [], majors: [], watch: [], sweep: null, srs: [] };
+    const out = new Array(d.length);
+    for (let i = 0; i < d.length - 1; i++) out[i] = this._ctxStep(d, i, st, atr, tf);
+    panel._ctxC = out; panel._ctxKey = key; panel._ctxSt = st;
+    return this._ctxLive(panel);
+  },
+
+  /* recompute just the forming bar from a clone of the closed-bar state, so
+     the cached state is never polluted by provisional values */
+  _ctxLive(panel) {
+    const d = panel.data, st = panel._ctxSt, n = d.length;
+    const cl = { trend: st.trend, lastSH: st.lastSH, lastSL: st.lastSL, ev: st.ev, obs: st.obs.slice(), fvgs: st.fvgs.slice(), majors: st.majors.slice(), watch: st.watch.slice(), sweep: st.sweep, srs: st.srs.slice() };
+    panel._ctxC[n - 1] = this._ctxStep(d, n - 1, cl, this._pre(panel).atr, this._tfMs(panel));
+    return panel._ctxC;
+  },
+
+  _ctxStep(d, i, st, atr, tf) {
     const isPivot = (i, n, hi) => {
       for (let j = i - n; j <= i + n; j++) {
         if (j !== i && (hi ? d[j].h >= d[i].h : d[j].l <= d[i].l)) return false;
       }
       return true;
     };
-    const out = new Array(d.length);
-    let trend = 0, lastSH = null, lastSL = null, ev = null, obs = [], fvgs = [], majors = [], watch = [], sweep = null, srs = [];
-    for (let i = 0; i < d.length; i++) {
-      const k = d[i], a = atr[i] || (k.h - k.l) || 1;
-      /* structure: a 3/3 pivot is known 3 bars later */
-      const m = i - 3;
-      if (m >= 3) {
-        if (isPivot(m, 3, true)) lastSH = { i: m, p: d[m].h };
-        if (isPivot(m, 3, false)) lastSL = { i: m, p: d[m].l };
-      }
-      /* mitigation / fill using the current bar */
-      obs = obs.filter(z => z.dir === 1 ? k.c >= z.bot : k.c <= z.top);
-      fvgs = fvgs.filter(g => g.dir === 1 ? k.l > g.bot : k.h < g.top);
-      const brk = [];
-      if (lastSH && k.c > lastSH.p) { brk.push({ i, dir: 1, kind: trend === -1 ? 'CHoCH' : 'BOS' }); trend = 1; lastSH = null; }
-      if (lastSL && k.c < lastSL.p) { brk.push({ i, dir: -1, kind: trend === 1 ? 'CHoCH' : 'BOS' }); trend = -1; lastSL = null; }
-      for (const e of brk) {
-        ev = e;
-        for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
-          if (e.dir === 1 ? d[j].c < d[j].o : d[j].c > d[j].o) { obs.push({ dir: e.dir, top: d[j].h, bot: d[j].l }); break; }
-        }
-      }
-      obs = obs.slice(-10);
-      if (i >= 2) {
-        if (k.l - d[i - 2].h > a * 0.12) fvgs.push({ dir: 1, top: k.l, bot: d[i - 2].h });
-        else if (d[i - 2].l - k.h > a * 0.12) fvgs.push({ dir: -1, top: d[i - 2].l, bot: k.h });
-        fvgs = fvgs.slice(-40);
-      }
-      /* major 5/5 pivots, known 5 bars later: liquidity sweeps + S/R */
-      const M = i - 5;
-      let changed = false;
-      if (M >= 5) {
-        if (isPivot(M, 5, true)) { const pv = { i: M, p: d[M].h, type: 'H' }; majors.push(pv); watch.push(pv); changed = true; }
-        if (isPivot(M, 5, false)) { const pv = { i: M, p: d[M].l, type: 'L' }; majors.push(pv); watch.push(pv); changed = true; }
-      }
-      watch = watch.filter(pv => {
-        if (i >= pv.i + 40) return false;
-        const hit = pv.type === 'H' ? (k.h > pv.p && k.c < pv.p) : (k.l < pv.p && k.c > pv.p);
-        if (hit) sweep = { t: k.t, dir: pv.type === 'H' ? 1 : -1 };
-        return !hit;
-      });
-      if (changed) {
-        majors = majors.slice(-40);
-        const cl = [];
-        for (const pv of majors) {
-          const c = cl.find(x => Math.abs(x.p - pv.p) < 0.3 * a);
-          if (c) { c.n++; c.p = (c.p * (c.n - 1) + pv.p) / c.n; }
-          else cl.push({ p: pv.p, n: 1 });
-        }
-        srs = cl.filter(c => c.n >= 2).slice(-6);
-      }
-      out[i] = { ev, obs, fvgs, srs, sweep: sweep && sweep.t >= k.t - 6 * tf ? sweep : null };
+    const k = d[i], a = atr[i] || (k.h - k.l) || 1;
+    /* structure: a 3/3 pivot is known 3 bars later */
+    const m = i - 3;
+    if (m >= 3) {
+      if (isPivot(m, 3, true)) st.lastSH = { i: m, p: d[m].h };
+      if (isPivot(m, 3, false)) st.lastSL = { i: m, p: d[m].l };
     }
-    panel._ctxC = out; panel._ctxKey = key;
-    return out;
+    /* mitigation / fill using the current bar */
+    st.obs = st.obs.filter(z => z.dir === 1 ? k.c >= z.bot : k.c <= z.top);
+    st.fvgs = st.fvgs.filter(g => g.dir === 1 ? k.l > g.bot : k.h < g.top);
+    const brk = [];
+    if (st.lastSH && k.c > st.lastSH.p) { brk.push({ i, dir: 1, kind: st.trend === -1 ? 'CHoCH' : 'BOS' }); st.trend = 1; st.lastSH = null; }
+    if (st.lastSL && k.c < st.lastSL.p) { brk.push({ i, dir: -1, kind: st.trend === 1 ? 'CHoCH' : 'BOS' }); st.trend = -1; st.lastSL = null; }
+    for (const e of brk) {
+      st.ev = e;
+      for (let j = i - 1; j >= Math.max(0, i - 12); j--) {
+        if (e.dir === 1 ? d[j].c < d[j].o : d[j].c > d[j].o) { st.obs.push({ dir: e.dir, top: d[j].h, bot: d[j].l }); break; }
+      }
+    }
+    st.obs = st.obs.slice(-10);
+    if (i >= 2) {
+      if (k.l - d[i - 2].h > a * 0.12) st.fvgs.push({ dir: 1, top: k.l, bot: d[i - 2].h });
+      else if (d[i - 2].l - k.h > a * 0.12) st.fvgs.push({ dir: -1, top: d[i - 2].l, bot: k.h });
+      st.fvgs = st.fvgs.slice(-40);
+    }
+    /* major 5/5 pivots, known 5 bars later: liquidity sweeps + S/R */
+    const M = i - 5;
+    let changed = false;
+    if (M >= 5) {
+      if (isPivot(M, 5, true)) { const pv = { i: M, p: d[M].h, type: 'H' }; st.majors.push(pv); st.watch.push(pv); changed = true; }
+      if (isPivot(M, 5, false)) { const pv = { i: M, p: d[M].l, type: 'L' }; st.majors.push(pv); st.watch.push(pv); changed = true; }
+    }
+    st.watch = st.watch.filter(pv => {
+      if (i >= pv.i + 40) return false;
+      const hit = pv.type === 'H' ? (k.h > pv.p && k.c < pv.p) : (k.l < pv.p && k.c > pv.p);
+      if (hit) st.sweep = { t: k.t, dir: pv.type === 'H' ? 1 : -1 };
+      return !hit;
+    });
+    if (changed) {
+      st.majors = st.majors.slice(-40);
+      const clusters = [];
+      for (const pv of st.majors) {
+        const c = clusters.find(x => Math.abs(x.p - pv.p) < 0.3 * a);
+        if (c) { c.n++; c.p = (c.p * (c.n - 1) + pv.p) / c.n; }
+        else clusters.push({ p: pv.p, n: 1 });
+      }
+      st.srs = clusters.filter(c => c.n >= 2).slice(-6);
+    }
+    return { ev: st.ev, obs: st.obs, fvgs: st.fvgs, srs: st.srs, sweep: st.sweep && st.sweep.t >= k.t - 6 * tf ? st.sweep : null };
   },
 
   _pre(panel) {
-    const key = this._key(panel);
-    if (panel._sigPre && panel._sigPreKey === key) return panel._sigPre;
+    const key = this._histKey(panel);
+    if (panel._sigPre && panel._sigPreKey === key) return this._preLive(panel);
     const d = panel.data;
-    const closes = d.map(k => k.c);
-    const volS = sma(d.map(k => k.v), 20);
+    const cl = d.slice(0, d.length - 1);   /* closed bars only */
+    const closes = cl.map(k => k.c);
     const pre = {
       e9: ema(closes, 9), e21: ema(closes, 21), e50: ema(closes, 50),
       rsi: rsi(closes, 14),
       macdH: macdCalc(closes, 12, 26, 9).hist,
-      adx: adxCalc(d, 14),
-      volS, atr: atrArr(d, 14)
+      adx: adxCalc(cl, 14),
+      volS: sma(cl.map(k => k.v), 20), atr: atrArr(cl, 14)
     };
     panel._sigPre = pre; panel._sigPreKey = key;
+    return this._preLive(panel);
+  },
+
+  /* forming bar only: causal indicators over a short tail (320 bars cover the
+     warm-up of every period used here, so values are converged) — the
+     historical arrays above are never rebuilt while ticks stream */
+  _preLive(panel) {
+    const d = panel.data, pre = panel._sigPre, n = d.length, last = n - 1;
+    const s = d.slice(Math.max(0, last - 320));
+    const closes = s.map(k => k.c);
+    const z = s.length - 1;
+    pre.e9[last] = ema(closes, 9)[z];
+    pre.e21[last] = ema(closes, 21)[z];
+    pre.e50[last] = ema(closes, 50)[z];
+    pre.rsi[last] = rsi(closes, 14)[z];
+    pre.macdH[last] = macdCalc(closes, 12, 26, 9).hist[z];
+    const ax = adxCalc(s, 14);
+    pre.adx.adx[last] = ax.adx[z]; pre.adx.pdi[last] = ax.pdi[z]; pre.adx.ndi[last] = ax.ndi[z];
+    pre.volS[last] = sma(s.map(k => k.v), 20)[z];
+    pre.atr[last] = atrArr(s, 14)[z];
     return pre;
   },
 
