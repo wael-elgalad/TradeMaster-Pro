@@ -119,7 +119,7 @@ class ChartPanel {
     this.symbol = cfg.symbol || 'BTCUSDT';
     this.tf = cfg.tf || '15m';
     this.type = cfg.type || 'candles';
-    this.data = []; this.rdata = []; this.mode = 'demo'; this.rev = 0;
+    this.data = []; this.rdata = []; this.mode = 'demo'; this.rev = 0; this._dataId = 0;
     this.view = { start: 0, bars: 130 };
     this.yManual = null;
     this.indicators = Array.isArray(cfg.indicators) ? cfg.indicators.slice() : [];
@@ -182,17 +182,26 @@ class ChartPanel {
 
   /* ---------- data pipeline ---------- */
   setSeries(candles, mode) {
-    this.data = candles; this.mode = mode; this.rev++;
+    this.data = candles; this.mode = mode; this.rev++; this._dataId++;
     this.view = { start: Math.max(0, candles.length - 122), bars: 130 };
     this.yManual = null;
     this.recomputeAll();
     this._updateBadge();
-    if (mode === 'live') {
+    /* bookTicker is a Binance stream — subscribe only for Binance symbols, and
+       drop the previous subscription when the symbol or mode changes, so a
+       re-pointed or deleted panel never leaks a stream (fixed in unsubscribePanel) */
+    const isBnb = SYM_MAP[this.symbol] && SYM_MAP[this.symbol].src === 'binance';
+    if (mode === 'live' && isBnb) {
       const bs = this.symbol.toLowerCase() + '@bookTicker';
+      if (this._bookFn && this._bookSym !== this.symbol) { WS.unsub(this._bookSym.toLowerCase() + '@bookTicker', this._bookFn); this._bookFn = null; }
       if (!this._bookFn) {
+        this._bookSym = this.symbol;
         this._bookFn = (d) => { const tk = TM.tickers[this.symbol] || (TM.tickers[this.symbol] = {}); tk.bid = +d.b; tk.ask = +d.a; tk.ts = Date.now(); TM.bus.emit('tick', this.symbol, +d.b); };
         WS.sub(bs, this._bookFn);
       }
+    } else if (this._bookFn) {
+      WS.unsub((this._bookSym || this.symbol).toLowerCase() + '@bookTicker', this._bookFn);
+      this._bookFn = null; this._bookSym = null;
     }
     this.invalidate();
   }
@@ -200,7 +209,7 @@ class ChartPanel {
     if (!old.length) return;
     this.data = old.concat(this.data);
     this.view.start += old.length;
-    this.rev++;
+    this.rev++; this._dataId++;
     this.recomputeAll(); this._updateBadge();
     this.invalidate();
   }
@@ -224,6 +233,15 @@ class ChartPanel {
     if (PRICE_TYPES.includes(this.type)) return;
     const last = this.data[this.data.length - 1]; if (!last) return;
     last.c = price; if (price > last.h) last.h = price; if (price < last.l) last.l = price;
+    /* Heikin Ashi renders a transform cached by rev, which ticks never bump —
+       so update the live HA candle in place from the previous HA candle,
+       otherwise it stayed frozen between closes */
+    if (this.type === 'heikin' && this._rd && this._rdRev === this.rev && this._rdType === 'heikin' && this._rd.length) {
+      const rd = this._rd, k = last, ha = rd[rd.length - 1], p = rd[rd.length - 2];
+      const hc = (k.o + k.h + k.l + k.c) / 4;
+      const ho = p ? (p.o + p.c) / 2 : (k.o + k.c) / 2;
+      ha.o = ho; ha.c = hc; ha.h = Math.max(k.h, ho, hc); ha.l = Math.min(k.l, ho, hc);
+    }
     this._light(); this.invalidate();
   }
   _light() {
