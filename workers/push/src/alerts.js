@@ -1,16 +1,68 @@
 /* Server-side alert evaluation. Mirrors TM.alerts.evaluate() in the app and
-   uses the app's own indicator + signal code (engine.generated.js). */
+   uses the app's own indicator + signal code (engine.generated.js).
+   Series sources: Binance klines for crypto, the Yahoo chart API (via the
+   user's own relay worker) for stocks / indices / commodities / FX. */
 import { sma, rsi, macdCalc, atrArr, aggregate, TM, computeSignals } from './engine.generated.js';
 
 const BINANCE = 'https://data-api.binance.vision/api/v3/klines'; // public market-data mirror, not geo-blocked like api.binance.com
+const YAHOO_RELAY = 'https://yahoo-relay.waeldev.workers.dev/?q=';
 
 export const SERVER_TYPES = ['price_above', 'price_below', 'pct_change', 'rsi_above', 'rsi_below', 'macd_cross', 'volume_above', 'sr_touch', 'signal'];
 
-export function supported(a) {
-  return SERVER_TYPES.includes(a.type) && a.meta && a.meta.src === 'binance' && /^[A-Z0-9]{5,20}$/.test(a.sym) && TM.TF_MS[a.tf] != null;
+/* the alert's Yahoo chart URL, rebuilt canonically so only host/path +
+   interval/range survive — anything else an attacker injected is dropped.
+   The app builds yq itself with the same provider code it charts with. */
+const YQ_HOST_PATH = /^https:\/\/query[12]\.finance\.yahoo\.com\/v8\/finance\/chart\/[A-Za-z0-9._~%-]+$/;
+const Y_INTERVALS = ['1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h', '1d', '5d', '1wk', '1mo', '3mo'];
+const Y_RANGE = /^(max|[0-9]{1,4}(d|mo|y))$/;
+export function yahooUrlOf(a) {
+  if (!a || !a.meta || typeof a.meta.yq !== 'string' || a.meta.yq.length > 500) return null;
+  let u;
+  try { u = new URL(a.meta.yq); } catch (e) { return null; }
+  if (!YQ_HOST_PATH.test(u.origin + u.pathname)) return null;
+  const iv = u.searchParams.get('interval'), rg = u.searchParams.get('range');
+  if (!iv || !Y_INTERVALS.includes(iv) || !rg || !Y_RANGE.test(rg)) return null;
+  return 'https://query1.finance.yahoo.com' + u.pathname + '?interval=' + iv + '&range=' + rg + '&includePrePost=false';
 }
 
-export async function fetchSeries(sym, tf) {
+export function supported(a) {
+  if (!SERVER_TYPES.includes(a.type) || !a.meta || TM.TF_MS[a.tf] == null) return false;
+  if (a.meta.src === 'binance') return /^[A-Z0-9]{5,20}$/.test(a.sym);
+  if (a.meta.src === 'yahoo') return yahooUrlOf(a) != null;
+  return false;
+}
+
+/* Yahoo v8 chart payload → [{t,o,h,l,c,v}] — mirrors TM.Yahoo.parse in the app */
+function parseYahoo(res) {
+  const r = res && res.chart && res.chart.result && res.chart.result[0];
+  if (!r || !r.timestamp || !r.indicators || !r.indicators.quote || !r.indicators.quote[0]) throw new Error('bad yahoo payload');
+  const q = r.indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < r.timestamp.length; i++) {
+    const c = q.close[i];
+    if (c == null || !isFinite(c)) continue;
+    const o = q.open[i] != null && isFinite(q.open[i]) ? q.open[i] : c;
+    out.push({ t: r.timestamp[i] * 1000, o, h: (q.high[i] != null && isFinite(q.high[i])) ? Math.max(q.high[i], o, c) : Math.max(o, c), l: (q.low[i] != null && isFinite(q.low[i])) ? Math.min(q.low[i], o, c) : Math.min(o, c), c, v: (q.volume[i] != null && isFinite(q.volume[i])) ? q.volume[i] : 0 });
+  }
+  if (!out.length) throw new Error('empty yahoo series');
+  return out;
+}
+
+async function yahooSeries(a) {
+  const u = yahooUrlOf(a);
+  if (!u) throw new Error('bad yahoo url');
+  const r = await fetch(YAHOO_RELAY + encodeURIComponent(u), { headers: { 'User-Agent': 'trademaster-push' } });
+  if (!r.ok) throw new Error('yahoo relay HTTP ' + r.status);
+  const bars = parseYahoo(await r.json());
+  /* the app fetches a smaller base interval for aggregated timeframes (4h←60m,
+     45m←15m…) and sends the factor — same aggregate() as the app uses */
+  const ag = a.meta.yag;
+  if (ag && ag > 1 && TM.TF_MS[a.tf] != null) return aggregate(bars, ag, TM.TF_MS[a.tf] / ag);
+  return bars;
+}
+
+export async function fetchSeries(sym, tf, a) {
+  if (a && a.meta && a.meta.src === 'yahoo') return yahooSeries(a);
   const url = BINANCE + '?symbol=' + sym + '&interval=' + (TM.BINANCE_TF[tf] || tf) + '&limit=1000';
   const r = await fetch(url, { headers: { 'User-Agent': 'trademaster-push' } });
   if (!r.ok) throw new Error('binance HTTP ' + r.status);

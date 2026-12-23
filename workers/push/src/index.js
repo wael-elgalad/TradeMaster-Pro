@@ -45,13 +45,21 @@ const subKey = async (endpoint) => 's:' + (await sha(endpoint)).slice(0, 32);
 
 function cleanAlert(a) {
   if (!a || typeof a.id !== 'string' || typeof a.sym !== 'string' || typeof a.tf !== 'string' || typeof a.type !== 'string') return null;
-  const p = a.params || {};
+  const p = a.params || {}, m = a.meta || {};
+  const meta = { src: (m.src === 'binance' || m.src === 'yahoo') ? m.src : 'other', digits: Math.min(8, Math.max(0, +m.digits || 2)) };
+  /* Yahoo alerts carry the chart URL the app built with its own provider code;
+     the server re-validates it against a whitelist before any fetch happens */
+  if (m.src === 'yahoo' && typeof m.yq === 'string') {
+    meta.yq = m.yq.slice(0, 500);
+    const yag = Math.round(+m.yag || 1);
+    if (yag > 1 && yag <= 60) meta.yag = yag;
+  }
   return {
     id: a.id.slice(0, 40), sym: a.sym.toUpperCase().slice(0, 20), tf: a.tf.slice(0, 4), type: a.type.slice(0, 20),
     params: { price: +p.price || 0, pct: +p.pct || 0, level: +p.level || 0, mult: +p.mult || 0 },
     cooldown: Math.min(1440, Math.max(1, +a.cooldown || 5)), note: String(a.note || '').slice(0, 80),
     label: String(a.label || '').slice(0, 120), active: a.active !== false,
-    meta: { src: a.meta && a.meta.src === 'binance' ? 'binance' : 'other', digits: Math.min(8, Math.max(0, +(a.meta && a.meta.digits) || 2)) }
+    meta
   };
 }
 const sig = (a) => JSON.stringify([a.sym, a.tf, a.type, a.params]);
@@ -116,13 +124,23 @@ export async function runCron(env, now = Date.now()) {
     if (!a.active || !supported(a)) continue;
     const st = v.state[a.id] || {};
     if (st.lastFired && now - st.lastFired < a.cooldown * 60000) continue;
-    want.set(a.sym + '|' + a.tf, null);
+    const k = a.sym + '|' + a.tf;
+    if (!want.has(k)) want.set(k, a);   /* keep one alert per pair: it carries the yahoo URL if any */
   }
-  const series = new Map();
+  /* one fetch per symbol/timeframe per run — the siglog below reuses the cached
+     series instead of hitting Binance/Yahoo again for the same pair */
+  const series = new Map(), runCache = new Map();
+  const getSeries = async (sym, tf, a) => {
+    const k = sym + '|' + tf;
+    if (runCache.has(k)) return runCache.get(k);
+    meter.n++;
+    const bars = await fetchSeries(sym, tf, a);
+    runCache.set(k, bars);
+    return bars;
+  };
   await Promise.all([...want.keys()].slice(0, MAX_SERIES).map(async (k) => {
     const [sym, tf] = k.split('|');
-    meter.n++;
-    try { series.set(k, await fetchSeries(sym, tf)); } catch (e) { console.log('series ' + k + ': ' + e.message); }
+    try { series.set(k, await getSeries(sym, tf, want.get(k))); } catch (e) { console.log('series ' + k + ': ' + e.message); }
   }));
 
   const stats = { subs: recs.length, fired: 0, sent: 0, removed: 0 };
@@ -151,7 +169,7 @@ export async function runCron(env, now = Date.now()) {
     else if (dirty) { await env.SUBS.put(name, JSON.stringify(v)); meter.n++; }
   }
   /* live signal record: never lets a problem here affect the alerts above */
-  try { stats.siglog = await runSigLog(env, now, meter, fetchSeries); } catch (e) { console.log('siglog: ' + e.message); }
+  try { stats.siglog = await runSigLog(env, now, meter, (sym, tf) => getSeries(sym, tf, null)); } catch (e) { console.log('siglog: ' + e.message); }
   stats.subrequests = meter.n;
   return stats;
 }

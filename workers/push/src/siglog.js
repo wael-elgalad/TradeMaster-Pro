@@ -41,7 +41,7 @@ const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strengt
 export async function processPair(env, pair, now, fetchSeries, meter) {
   const tfMs = TM.TF_MS[pair.tf], key = logKey(pair);
   const old = await env.SUBS.get(key, 'json'); meter.n++;
-  const candles = await fetchSeries(pair.sym, pair.tf); meter.n++;
+  const candles = await fetchSeries(pair.sym, pair.tf);   /* meter is counted inside the cron's getSeries */
   if (candles.length < 120) return false;
   const closed = candles.filter((k) => k.t + tfMs <= now);
   const P = { data: candles, symbol: pair.sym, tf: pair.tf, type: 'candles', meta: { digits: 8 }, rev: 0, signals: [], silent: true };
