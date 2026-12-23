@@ -536,6 +536,7 @@ TM.data = {
   },
   unsubscribePanel(panel) {
     if (panel._klineStream) { WS.unsub(panel._klineStream, panel._klineFn); panel._klineStream = null; }
+    if (panel._bookFn) { WS.unsub((panel._bookSym || panel.symbol).toLowerCase() + '@bookTicker', panel._bookFn); panel._bookFn = null; panel._bookSym = null; }
     if (panel._pollTimer) { clearInterval(panel._pollTimer); panel._pollTimer = null; }
     panel._pollFn = null;
   },
