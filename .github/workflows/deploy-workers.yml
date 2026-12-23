@@ -4,7 +4,7 @@
 #   2. Run the worker test suite (82 tests)
 #   3. Commit the regenerated engine back (keeps the repo in sync, [skip ci] avoids loops)
 #   4. Deploy to Cloudflare — ONLY when secrets are configured AND wrangler.toml is
-#      production-complete (guards below; until then tests/sync still run and stay green).
+#      production-complete (guard inside the deploy step; until then tests/sync run and stay green).
 # One-time activation steps: workers/push/CI-SETUP-AR.md
 name: Deploy push worker
 
@@ -59,29 +59,25 @@ jobs:
             echo "engine.generated.js already in sync"
           fi
 
-      - name: Guard — wrangler.toml must be production-complete before any deploy
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      # NOTE: GitHub does not allow the `secrets` context inside step `if:` —
+      # that made the first version of this file invalid ("Unrecognized named-value").
+      # So guard + deploy live in ONE bash step with the secrets mapped through
+      # `env:` (always valid) and checked in the shell.
+      - name: Deploy to Cloudflare (only when secrets are configured)
         working-directory: workers/push
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          ok=1
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Tests and engine sync ran OK. Deploy stays inactive until the CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID secrets are added — one-time steps in workers/push/CI-SETUP-AR.md."
+            exit 0
+          fi
           if grep -q "PUT_YOUR_KV_NAMESPACE_ID_HERE" wrangler.toml; then
             echo "::error::wrangler.toml still has the KV placeholder — put the real SUBS namespace id there first (workers/push/CI-SETUP-AR.md, step 1)"
-            ok=0
+            exit 1
           fi
           if grep -q 'ALLOWED_ORIGIN = ""' wrangler.toml; then
             echo "::notice::ALLOWED_ORIGIN is empty — the worker will answer any origin (current live behavior). Fill it with your site URL to restrict (CI-SETUP-AR.md, step 1)."
           fi
-          if [ "$ok" = "0" ]; then exit 1; fi
-
-      - name: Deploy to Cloudflare Workers
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: workers/push
-          command: deploy
-
-      - name: Deploy inactive (secrets not configured yet)
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN == '' || secrets.CLOUDFLARE_ACCOUNT_ID == '' }}
-        run: echo "::notice::Tests and engine sync ran OK. Deploy stays inactive until the CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID secrets are added — one-time steps in workers/push/CI-SETUP-AR.md."
+          npx --yes wrangler deploy
