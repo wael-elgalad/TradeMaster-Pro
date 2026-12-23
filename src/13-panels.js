@@ -70,12 +70,21 @@ TM.charts = {
     const i = Math.round(src.iOfX(x));
     const t = src.timeByIdx(i);
     if (t == null) return;
-    for (const p of this.panels) {
-      if (p === src) continue;
-      const j = p.idxByTime(t);
-      p._syncX = j == null ? null : p.xOfI(j);
-      p._renderOverlay();
-    }
+    /* coalesce the per-panel overlay renders into one rAF — pointermove can
+       fire far more often than frames, and each panel render is a full redraw */
+    this._syncPending = t;
+    if (this._syncRaf) return;
+    this._syncRaf = requestAnimationFrame(() => {
+      this._syncRaf = 0;
+      const t2 = this._syncPending; this._syncPending = null;
+      if (t2 == null) return;
+      for (const p of this.panels) {
+        if (p === src) continue;
+        const j = p.idxByTime(t2);
+        p._syncX = j == null ? null : p.xOfI(j);
+        p._renderOverlay();
+      }
+    });
   }
 };
 
