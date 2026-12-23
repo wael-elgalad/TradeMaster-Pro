@@ -205,7 +205,10 @@ TM.alerts = {
   },
   start() {
     if (this._timer) return;
-    this._timer = setInterval(() => this.checkAll(), 4000);
+    /* battery toggle (alertBg, default on = old behavior): when off, the poll
+       pauses while the app is hidden — the visibilitychange listener below
+       still runs one check the moment the user comes back */
+    this._timer = setInterval(() => { if (!TM.store.get('alertBg', true) && document.hidden) return; this.checkAll(); }, 4000);
     TM.bus.on('barclose', () => this.checkAll());
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.checkAll(); });
   }
