@@ -14,5 +14,5 @@ id = "f04a19b9bc0b47f8ba847bbcac26fac4"   # KV namespace confirmed from dashboar
 [vars]
 # your site origin(s), comma separated, e.g. "https://trademaster-pro.waeldev.workers.dev"
 ALLOWED_ORIGIN = ""
-VAPID_SUBJECT = "mailto:you@example.com"
+VAPID_SUBJECT = "mailto:wael.atia.elgalad@gmail.com"
 # secrets (npm run gen-vapid, then wrangler secret put): VAPID_PUBLIC, VAPID_PRIVATE, PUSH_KEY
