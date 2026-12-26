@@ -9,7 +9,7 @@ crons = ["* * * * *"]
 
 [[kv_namespaces]]
 binding = "SUBS"
-id = "f04a19b9bc0b47f8ba847bbcac26fac4"   # npx wrangler kv namespace create SUBS
+id = "f04a19b9bc0b47f8ba847bbcac26fac4"   # KV namespace confirmed from dashboard
 
 [vars]
 # your site origin(s), comma separated, e.g. "https://trademaster-pro.waeldev.workers.dev"
