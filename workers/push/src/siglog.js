@@ -37,8 +37,10 @@ export const due = (tf, now) => (now % TM.TF_MS[tf]) < DUE_WINDOW;
 const toSignal = (r) => ({ t: r.t, dir: r.dir, sl: r.sl, tp1: r.tp1, tp2: r.tp2, tp3: r.tp3, score: r.score });
 const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strength, price: z.price, sl: z.sl, tp1: z.tp1, tp2: z.tp2, tp3: z.tp3, st: 'pending' });
 
-/* one pair: record new signals, advance the state of the open ones. Returns true when the log changed. */
-export async function processPair(env, pair, now, fetchSeries, meter) {
+/* one pair: record new signals, advance the state of the open ones. Returns true when the log changed.
+   fresh: signals recorded for the first time this run (for Telegram / exec relay).
+   closedExec: records that just closed while carrying exec.placed (for the daily-loss guard). */
+export async function processPair(env, pair, now, fetchSeries, meter, fresh, closedExec) {
   const tfMs = TM.TF_MS[pair.tf], key = logKey(pair);
   const old = await env.SUBS.get(key, 'json'); meter.n++;
   const candles = await fetchSeries(pair.sym, pair.tf);   /* meter is counted inside the cron's getSeries */
@@ -48,7 +50,10 @@ export async function processPair(env, pair, now, fetchSeries, meter) {
   const found = TM.sigstats.signalsFull(P);            // confirmed signals, the forming candle excluded
 
   const log = old ? JSON.parse(JSON.stringify(old)) : { sym: pair.sym, tf: pair.tf, since: now, lastT: found.length ? found[found.length - 1].t : 0, signals: [] };
-  if (old) for (const z of found) if (z.t > log.lastT) { log.signals.push(record(z)); log.lastT = z.t; }
+  if (old) for (const z of found) if (z.t > log.lastT) {
+    const rec = record(z); log.signals.push(rec); log.lastT = z.t;
+    if (fresh) fresh.push(Object.assign({}, rec, { sym: pair.sym, tf: pair.tf }));
+  }
 
   /* trade every record that can still be seen in the candle window, exactly like the backtest does */
   const win = log.signals.filter((r) => r.t >= candles[0].t);
@@ -58,7 +63,10 @@ export async function processPair(env, pair, now, fetchSeries, meter) {
   for (const r of win) {
     if (r.st === 'closed' || r.st === 'skip' || r.st === 'lost') continue;
     const t = byT.get(r.t);
-    if (t) Object.assign(r, { st: 'closed', r: +t.r.toFixed(4), rg: +t.rGross.toFixed(4), reason: t.reason, bars: t.bars, tE: t.tEntry, tX: t.tExit, entry: t.entry });
+    if (t) {
+      Object.assign(r, { st: 'closed', r: +t.r.toFixed(4), rg: +t.rGross.toFixed(4), reason: t.reason, bars: t.bars, tE: t.tEntry, tX: t.tExit, entry: t.entry });
+      if (closedExec && r.exec && r.exec.placed) closedExec.push(Object.assign({}, r, { sym: pair.sym, tf: pair.tf }));
+    }
     else {
       const idx = closed.findIndex((k) => k.t === r.t);
       if (idx >= 0 && idx + 1 >= closed.length) r.st = 'pending';          // entry candle still forming
@@ -77,11 +85,12 @@ export async function processPair(env, pair, now, fetchSeries, meter) {
 
 export async function runSigLog(env, now, meter, fetchSeries) {
   const w = await getWatch(env); meter.n++;
-  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0 };
+  const fresh = [], closedExec = [];
+  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0, fresh, closedExec };
   for (const p of w.pairs) {
     if (!due(p.tf, now)) continue;
     if (meter.n + 4 > meter.max) { out.skipped++; continue; }   // keep within the subrequest budget
-    try { if (await processPair(env, p, now, fetchSeries, meter)) out.changed++; out.processed++; }
+    try { if (await processPair(env, p, now, fetchSeries, meter, fresh, closedExec)) out.changed++; out.processed++; }
     catch (e) { console.log('siglog ' + p.sym + ' ' + p.tf + ': ' + e.message); }
   }
   return out;
