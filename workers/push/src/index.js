@@ -12,10 +12,21 @@
      POST /test          → send a test notification     (X-TM-Key)
      GET  /siglog        → live signal record + statistics (X-TM-Key)
      POST /siglog/watch  → choose the pairs to record       (X-TM-Key)
+     GET  /exec/status   → auto-execution config, day counters, log (X-TM-Key)
+     POST /exec/config   → set auto-execution config / kill switch (X-TM-Key)
+     POST /exec/test     → verify Bybit (demo) + Telegram connectivity (X-TM-Key)
+
+   Telegram relay: every fresh confirmed signal is also sent to a
+   Telegram chat in a copy-ready format (TELEGRAM_BOT_TOKEN +
+   TELEGRAM_CHAT_ID secrets). If Bybit keys are set AND execution is
+   enabled in /exec/config, the signal is additionally executed on
+   the Bybit DEMO/testnet API — never on live trading.
    ============================================================ */
 import { sendPush, b64u } from './webpush.js';
 import { evaluate, fetchSeries, supported } from './alerts.js';
 import { setWatch, runSigLog, report } from './siglog.js';
+import { executeSignal, bookResult, getCfg, setCfg, testBybit, status as execStatus } from './exec.js';
+import { tgConfigured, sendTelegram, formatSignal, suggestQty } from './telegram.js';
 
 const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com|push\.apple\.com)\//i;
 const MAX_SUBS = 5, MAX_ALERTS = 40, MAX_SERIES = 25;
@@ -73,6 +84,10 @@ export async function handleRequest(request, env) {
     if (!(await authed(request, env))) return json({ error: 'unauthorized' }, 401, cors);
     return json(await report(env), 200, cors);
   }
+  if (url.pathname === '/exec/status' && request.method === 'GET') {
+    if (!(await authed(request, env))) return json({ error: 'unauthorized' }, 401, cors);
+    return json(await execStatus(env), 200, cors);
+  }
   if (request.method !== 'POST') return json({ error: 'not found' }, 404, cors);
   if (!(await authed(request, env))) return json({ error: 'unauthorized' }, 401, cors);
   let body; try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400, cors); }
@@ -98,6 +113,17 @@ export async function handleRequest(request, env) {
     const r = await setWatch(env, Array.isArray(body.pairs) ? body.pairs : []);
     return json(r, r.error ? 400 : 200, cors);
   }
+  if (url.pathname === '/exec/config') {
+    const r = await setCfg(env, body);
+    return json(r, r.error ? 400 : 200, cors);
+  }
+  if (url.pathname === '/exec/test') {
+    const meter = { n: 0, max: 1e9 };
+    const cfg = await getCfg(env);
+    const bybit = (env.BYBIT_API_KEY && env.BYBIT_API_SECRET) ? await testBybit(env, cfg, meter) : { ok: false, detail: 'Bybit API keys are not set' };
+    const telegram = tgConfigured(env) ? await sendTelegram(env, 'اختبار اتصال من TRADEMASTER PRO — لو بتشوف الرسالة دي يبقى بوت التليجرام شغال.') : { ok: false, skipped: true, detail: 'TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set' };
+    return json({ ok: bybit.ok && (telegram.ok || telegram.skipped), bybit, telegram }, bybit.ok ? 200 : 502, cors);
+  }
   if (url.pathname === '/unsubscribe') {
     if (body.endpoint) await env.SUBS.delete(await subKey(body.endpoint));
     return json({ ok: true }, 200, cors);
@@ -109,6 +135,33 @@ export async function handleRequest(request, env) {
     return json({ ok: r.ok, status: r.status }, r.ok ? 200 : 502, cors);
   }
   return json({ error: 'not found' }, 404, cors);
+}
+
+/* Telegram relay + optional Bybit demo execution for every fresh signal,
+   and the daily-loss guard for every closed auto-executed one. Runs after
+   the record is safely written; failures are logged, never thrown. */
+async function relay(env, fresh, closedExec, now, meter) {
+  const out = { notified: 0, placed: 0, closed: 0, killed: false };
+  if (fresh.length) {
+    const cfg = await getCfg(env);
+    for (const rec of fresh) {
+      if (tgConfigured(env)) {
+        meter.n++;
+        const r = await sendTelegram(env, formatSignal(rec, rec.sym, rec.tf, suggestQty(cfg, rec))).catch((e) => ({ ok: false, err: e.message }));
+        if (r.ok) out.notified++;
+      }
+      if (meter.n + 8 < meter.max) {                     // an order needs ~6 subrequests: keep inside the budget
+        try { const e = await executeSignal(env, rec, meter, now); if (e.placed) out.placed++; }
+        catch (err) { console.log('exec ' + rec.sym + ': ' + err.message); }
+      }
+    }
+  }
+  for (const c of closedExec) {
+    out.closed++;
+    try { const b = await bookResult(env, c, meter, now); if (b.tripped) out.killed = true; }
+    catch (err) { console.log('book ' + (c.sym || '') + ': ' + err.message); }
+  }
+  return out;
 }
 
 /* ---------------- cron: runs every minute ---------------- */
@@ -169,7 +222,10 @@ export async function runCron(env, now = Date.now()) {
     else if (dirty) { await env.SUBS.put(name, JSON.stringify(v)); meter.n++; }
   }
   /* live signal record: never lets a problem here affect the alerts above */
-  try { stats.siglog = await runSigLog(env, now, meter, (sym, tf) => getSeries(sym, tf, null)); } catch (e) { console.log('siglog: ' + e.message); }
+  try {
+    stats.siglog = await runSigLog(env, now, meter, (sym, tf) => getSeries(sym, tf, null));
+    if (stats.siglog.fresh.length || stats.siglog.closedExec.length) stats.relay = await relay(env, stats.siglog.fresh, stats.siglog.closedExec, now, meter);
+  } catch (e) { console.log('siglog: ' + e.message); }
   stats.subrequests = meter.n;
   return stats;
 }
