@@ -1,6 +1,6 @@
-# TRADEMASTER PRO — سيرفر الإشعارات (Web Push)
+# TRADEMASTER PRO — سيرفر الإشعارات (Web Push + تليجرام + تنفيذ تجريبي)
 
-يفحص تنبيهاتك **كل دقيقة** ويبعت إشعار لموبايلك حتى لو التطبيق مقفول.
+يفحص تنبيهاتك **كل دقيقة** ويبعت إشعار لموبايلك حتى لو التطبيق مقفول، وبيبعت كل إشارة جديدة لبوت تليجرام، ولو فعّلت التنفيذ الآلي بينفذ الإشارات على **Bybit حساب تجريبي (demo/testnet)** فقط.
 Worker + Cron + KV على Cloudflare، بدون خدمات خارجية.
 
 ## ما يدعمه
@@ -8,6 +8,11 @@ Worker + Cron + KV على Cloudflare، بدون خدمات خارجية.
 - الأنواع: السعر فوق/تحت، التغير %، RSI، MACD، الحجم، الدعم/المقاومة، **إشارات BUY/SELL**.
 - الإشارات من السيرفر بتحسب بنفس كود التطبيق بالظبط (`npm run build-engine` بيستخرجه من `src/`).
 - غير مدعوم: تنبيهات السكريبت، وأسهم/فوركس/معادن Yahoo. التطبيق بيحذّرك لو عملت تنبيه منهم.
+
+## تليجرام والتنفيذ الآلي (اختياري)
+- **تليجرام:** حط `TELEGRAM_BOT_TOKEN` و `TELEGRAM_CHAT_ID` كـ secrets — كل إشارة جديدة هتوصل للشات بصيغة جاهزة للنسخ.
+- **تنفيذ Bybit تجريبي:** حط `BYBIT_API_KEY` و `BYBIT_API_SECRET` (من حساب **Demo Trading** أو Testnet، ترخيص تداول فقط)، وشغّله من التطبيق: سجل الإشارات الحي ← «التنفيذ الآلي». الشرح الكامل في `README-EXEC-AR.md`.
+- بدون الـ secrets دي الوحدتين دول بيقفوا تمامًا — مفيش أي تأثير على الإشعارات العادية.
 
 ## النشر (مرة واحدة)
 ```bash
@@ -25,8 +30,14 @@ npx wrangler kv namespace create SUBS   # انسخ الـ id إلى wrangler.tom
 npx wrangler secret put VAPID_PUBLIC
 npx wrangler secret put VAPID_PRIVATE
 npx wrangler secret put PUSH_KEY
+# اختياري — تليجرام:
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_CHAT_ID
+# اختياري — تنفيذ Bybit (تجريبي فقط):
+npx wrangler secret put BYBIT_API_KEY
+npx wrangler secret put BYBIT_API_SECRET
 npx wrangler deploy                     # يطبع رابط السيرفر
-npm test                                # اختياري: 24 اختبار
+npm test                                # اختياري: 120 اختبار
 ```
 
 ## التفعيل في التطبيق
