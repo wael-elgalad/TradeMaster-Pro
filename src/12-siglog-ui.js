@@ -129,14 +129,14 @@ TM.ui.siglog = {
       TM.el('tbody', {}, d.pairs.map(p => TM.el('tr', {},
         TM.el('td', { text: p.sym + ' ' + p.tf }), TM.el('td', { class: 'num', text: p.waiting ? TM.t('lg_waiting') : p.n }),
         TM.el('td', { class: 'num', text: p.summary ? S.fP(p.summary.winRate) : '—' }), TM.el('td', { class: 'num ' + (p.summary ? S.cls(p.summary.avgR) : ''), text: p.summary ? S.fR(p.summary.avgR) : '—' }),
-        TM.el('td', { class: 'num', text: p.open || 0 }), TM.el('td', { class: 'num', text: p.pending || 0 }))))))));
+        TM.el('td', { class: 'num', text: p.open || 0 }), TM.el('td', { class: 'num', text: p.pending || 0 })))))));
     if (d.recent.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_recent') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:240px' }, TM.el('table', { class: 'tbl' },
       TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), 'Time', TM.t('side'), TM.t('sg_score'), 'R', TM.t('sg_reason'), '', TM.t('lg_copy')].map(h => TM.el('th', { text: h })))),
       TM.el('tbody', {}, d.recent.map(r => TM.el('tr', {},
         TM.el('td', { text: r.sym + ' ' + r.tf }), TM.el('td', { text: TM.fmt.dt(r.t, TM.TF_MIN[r.tf]) }), TM.el('td', { class: r.dir === 1 ? 'up' : 'down', text: r.dir === 1 ? TM.t('long') : TM.t('short') }),
         TM.el('td', { class: 'num', text: r.score }), TM.el('td', { class: 'num ' + (r.r != null ? S.cls(r.r) : ''), text: r.r != null ? S.fR(r.r) : '' }), TM.el('td', { text: r.reason || '' }),
         TM.el('td', { class: 'hint', text: TM.t('lg_' + r.st) }),
-        TM.el('td', {}, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_copy'), onclick: () => this.copyTxt(this.orderText(r)) })))))))));
+        TM.el('td', {}, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_copy'), onclick: () => this.copyTxt(this.orderText(r)) }))))))));
     if (ex) {
       const exBox = TM.el('div', {});
       out.append(exBox);
