@@ -1,11 +1,19 @@
 /* Server-side alert evaluation. Mirrors TM.alerts.evaluate() in the app and
    uses the app's own indicator + signal code (engine.generated.js).
-   Series sources: Binance klines for crypto, the Yahoo chart API (via the
-   user's own relay worker) for stocks / indices / commodities / FX. */
+   Series sources for crypto: Binance klines → Bybit klines → OKX candles
+   (chained fallback — Binance started returning HTTP 403 to Cloudflare
+   Workers egress IPs on 2026-12-26, so no single source can be trusted).
+   Stocks / indices / commodities / FX come from the Yahoo chart API via the
+   user's own relay worker. */
 import { sma, rsi, macdCalc, atrArr, aggregate, TM, computeSignals } from './engine.generated.js';
 
 const BINANCE = 'https://data-api.binance.vision/api/v3/klines'; // public market-data mirror, not geo-blocked like api.binance.com
 const YAHOO_RELAY = 'https://yahoo-relay.waeldev.workers.dev/?q=';
+const BYBIT = 'https://api.bybit.com/v5/market/kline';
+const OKX = 'https://www.okx.com/api/v5/market/candles';
+const BYBIT_TF = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '1d': 'D', '1w': 'W', '1M': 'M' };
+const OKX_TF = { '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '2h': '2H', '4h': '4H', '1d': '1D', '1w': '1W', '1M': '1M' };
+const AGG_TF = { '45m': ['15m', 3] };  /* TFs built by aggregating a smaller native interval — same as TM.BINANCE_AGG */
 
 export const SERVER_TYPES = ['price_above', 'price_below', 'pct_change', 'rsi_above', 'rsi_below', 'macd_cross', 'volume_above', 'sr_touch', 'signal'];
 
@@ -61,8 +69,7 @@ async function yahooSeries(a) {
   return bars;
 }
 
-export async function fetchSeries(sym, tf, a) {
-  if (a && a.meta && a.meta.src === 'yahoo') return yahooSeries(a);
+async function binanceSeries(sym, tf) {
   const url = BINANCE + '?symbol=' + sym + '&interval=' + (TM.BINANCE_TF[tf] || tf) + '&limit=1000';
   const r = await fetch(url, { headers: { 'User-Agent': 'trademaster-push' } });
   if (!r.ok) throw new Error('binance HTTP ' + r.status);
@@ -71,6 +78,49 @@ export async function fetchSeries(sym, tf, a) {
   const bars = raw.map((k) => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
   const ag = TM.BINANCE_AGG[tf];
   return ag ? aggregate(bars, ag[0], ag[1]) : bars;
+}
+
+/* Bybit v5 kline: result.list is newest-first [startMs, o, h, l, c, vol, turnover] */
+async function bybitKline(sym, iv, category) {
+  const r = await fetch(BYBIT + '?category=' + category + '&symbol=' + sym + '&interval=' + iv + '&limit=1000', { headers: { 'User-Agent': 'trademaster-push' } });
+  if (!r.ok) throw new Error('bybit/' + category + ' HTTP ' + r.status);
+  const j = await r.json();
+  const list = j && j.result && Array.isArray(j.result.list) ? j.result.list : null;
+  if (!list || list.length < 120) throw new Error('bybit/' + category + ' short/empty series' + (j && j.retCode ? ' (' + j.retCode + ' ' + (j.retMsg || '') + ')' : ''));
+  return list.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })).reverse();
+}
+async function bybitSeries(sym, tf) {
+  const agg = AGG_TF[tf], iv = BYBIT_TF[agg ? agg[0] : tf];
+  if (!iv) throw new Error('no bybit interval for ' + tf);
+  let bars;
+  try { bars = await bybitKline(sym, iv, 'spot'); }        /* spot first — closest to the Binance spot series the app charts */
+  catch (e) { bars = await bybitKline(sym, iv, 'linear'); }
+  return agg ? aggregate(bars, agg[1], TM.TF_MS[agg[0]]) : bars;
+}
+
+/* OKX candles: data is newest-first [ts, o, h, l, c, vol, volCcy, volCcyQuote, confirm] */
+async function okxSeries(sym, tf) {
+  const agg = AGG_TF[tf], bar = OKX_TF[agg ? agg[0] : tf];
+  if (!bar) throw new Error('no okx interval for ' + tf);
+  const m = /^(.+?)(USDT|USDC|USD)$/.exec(sym);
+  if (!m) throw new Error('bad okx symbol ' + sym);
+  const r = await fetch(OKX + '?instId=' + m[1] + '-' + m[2] + '&bar=' + bar + '&limit=300', { headers: { 'User-Agent': 'trademaster-push' } });
+  if (!r.ok) throw new Error('okx HTTP ' + r.status);
+  const j = await r.json();
+  const list = j && j.data && Array.isArray(j.data) ? j.data : null;
+  if (!list || list.length < 120) throw new Error('okx short/empty series' + (j && j.code && j.code !== '0' ? ' (' + j.code + ' ' + (j.msg || '') + ')' : ''));
+  const bars = list.map((k) => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] })).reverse();
+  return agg ? aggregate(bars, agg[1], TM.TF_MS[agg[0]]) : bars;
+}
+
+export async function fetchSeries(sym, tf, a) {
+  if (a && a.meta && a.meta.src === 'yahoo') return yahooSeries(a);
+  const tries = [binanceSeries, bybitSeries, okxSeries];
+  let lastErr;
+  for (const fn of tries) {
+    try { return await fn(sym, tf); } catch (e) { lastErr = e; }
+  }
+  throw new Error('all crypto sources failed — last: ' + (lastErr ? lastErr.message : 'unknown'));
 }
 
 const fp = (v, d) => (+v).toFixed(d == null ? 2 : d);
