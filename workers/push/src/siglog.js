@@ -19,6 +19,31 @@ const DUE_WINDOW = 150000;        // look again for 2.5 min after a candle close
 export const validPair = (p) => !!p && typeof p.sym === 'string' && /^[A-Z0-9]{5,20}$/.test(p.sym) && SIG_TFS.includes(p.tf);
 const logKey = (p) => 'l:' + p.sym + ':' + p.tf;
 
+/* ---------------- custom TP ladder ----------------
+   Targets are set as multiples of R (the entry→stop distance) instead of
+   the engine's fixed 1R/2R/3R. Applied to every NEWLY recorded signal:
+   the live-record simulation, the Telegram message and the Bybit demo
+   orders all read tp1/tp2/tp3 from the record, so one setting drives all
+   three. Defaults below were chosen for a higher fill rate than 1/2/3
+   while keeping TP2/TP3 far enough to stay worth taking. */
+const DEF_TP = { r1: 0.8, r2: 1.5, r3: 2.5 };
+const decOf = (v) => { const s = String(v), i = s.indexOf('.'); return i < 0 ? 0 : s.length - i - 1; };
+export const withTp = (z, c) => {
+  const R = Math.abs(z.price - z.sl);
+  if (!(R > 0)) return {};
+  const dg = (v) => +(v.toFixed(decOf(z.price)));
+  const m = (r) => dg(z.dir === 1 ? z.price + R * r : z.price - R * r);
+  return { tp1: m(c.r1), tp2: m(c.r2), tp3: m(c.r3) };
+};
+export async function getTpCfg(env) { return Object.assign({}, DEF_TP, (await env.SUBS.get('tpcfg', 'json')) || {}); }
+export async function setTpCfg(env, o, now = Date.now()) {
+  const v = [+o.r1, +o.r2, +o.r3];
+  if (v.some((x) => !isFinite(x) || x < 0.2 || x > 10) || !(v[0] < v[1] && v[1] < v[2])) return { error: 'tp ratios must be numbers in 0.2–10 and strictly ascending (r1 < r2 < r3)' };
+  const c = { r1: v[0], r2: v[1], r3: v[2] };
+  await env.SUBS.put('tpcfg', JSON.stringify(Object.assign({ updated: now }, c)));
+  return { ok: true, tp: c };
+}
+
 export async function getWatch(env) { return (await env.SUBS.get('w', 'json')) || { pairs: [], since: null }; }
 
 export async function setWatch(env, pairs, now = Date.now()) {
@@ -40,7 +65,7 @@ const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strengt
 /* one pair: record new signals, advance the state of the open ones. Returns true when the log changed.
    fresh: signals recorded for the first time this run (for Telegram / exec relay).
    closedExec: records that just closed while carrying exec.placed (for the daily-loss guard). */
-export async function processPair(env, pair, now, fetchSeries, meter, fresh, closedExec) {
+export async function processPair(env, pair, now, fetchSeries, meter, fresh, closedExec, tpCfg) {
   const tfMs = TM.TF_MS[pair.tf], key = logKey(pair);
   const old = await env.SUBS.get(key, 'json'); meter.n++;
   const candles = await fetchSeries(pair.sym, pair.tf);   /* meter is counted inside the cron's getSeries */
@@ -51,7 +76,8 @@ export async function processPair(env, pair, now, fetchSeries, meter, fresh, clo
 
   const log = old ? JSON.parse(JSON.stringify(old)) : { sym: pair.sym, tf: pair.tf, since: now, lastT: found.length ? found[found.length - 1].t : 0, signals: [] };
   if (old) for (const z of found) if (z.t > log.lastT) {
-    const rec = record(z); log.signals.push(rec); log.lastT = z.t;
+    const rec = Object.assign(record(z), tpCfg ? withTp(z, tpCfg) : {});   // custom ladder replaces the engine's 1R/2R/3R
+    log.signals.push(rec); log.lastT = z.t;
     if (fresh) fresh.push(Object.assign({}, rec, { sym: pair.sym, tf: pair.tf }));
   }
 
@@ -85,12 +111,13 @@ export async function processPair(env, pair, now, fetchSeries, meter, fresh, clo
 
 export async function runSigLog(env, now, meter, fetchSeries) {
   const w = await getWatch(env); meter.n++;
+  const tpCfg = await getTpCfg(env); meter.n++;
   const fresh = [], closedExec = [];
-  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0, fresh, closedExec };
+  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0, tp: tpCfg, fresh, closedExec };
   for (const p of w.pairs) {
     if (!due(p.tf, now)) continue;
     if (meter.n + 4 > meter.max) { out.skipped++; continue; }   // keep within the subrequest budget
-    try { if (await processPair(env, p, now, fetchSeries, meter, fresh, closedExec)) out.changed++; out.processed++; }
+    try { if (await processPair(env, p, now, fetchSeries, meter, fresh, closedExec, tpCfg)) out.changed++; out.processed++; }
     catch (e) { console.log('siglog ' + p.sym + ' ' + p.tf + ': ' + e.message); }
   }
   return out;
@@ -114,5 +141,5 @@ export async function report(env, now = Date.now()) {
   }
   all.sort((a, b) => a.tX - b.tX);
   recent.sort((a, b) => b.t - a.t);
-  return { now, watch: w, pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
+  return { now, watch: w, tp: await getTpCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
 }
