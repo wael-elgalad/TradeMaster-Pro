@@ -447,7 +447,7 @@ TM.spark = {
   pts(closes, w, h) {
     if (!closes || closes.length < 2 || w <= 2 || h <= 4) return null;
     let mn = Infinity, mx = -Infinity;
-    for (const c of closes) { if (!isFinite(c)) return null; if (c < mn) mn = c; if (c > mx) mx = -Infinity; if (c > mx) mx = c; }
+    for (const c of closes) { if (!isFinite(c)) return null; if (c < mn) mn = c; if (c > mx) mx = c; }
     const span = mx - mn || 1;
     const out = [];
     for (let i = 0; i < closes.length; i++) out.push({ x: 1 + i / (closes.length - 1) * (w - 2), y: h - 2 - (closes[i] - mn) / span * (h - 4) });
