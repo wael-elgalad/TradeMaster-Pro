@@ -361,7 +361,12 @@ setTimeout(() => { try { TM.orders.onTickers(); } catch (e) { /* noop */ } }, 40
 /* ---------------- trading session shading (UTC) ----------------
    Asia 00-08 · London 08-16 · New York 13-21 — intraday timeframes only. */
 TM.sessions = {
-  cfg: TM.store.get('sessCfg', { on: false, asia: true, london: true, ny: true }),
+  /* first launch of this version: sessions + first-candle lines ON by default */
+  cfg: (() => {
+    const c = TM.store.get('sessCfg', null) || { on: true, asia: true, london: true, ny: true, lines: true };
+    if (c.lines === undefined) { c.lines = true; c.on = true; TM.store.set('sessCfg', c); }
+    return c;
+  })(),
   setCfg(k, v) { TM.sessions.cfg[k] = v; TM.store.set('sessCfg', TM.sessions.cfg); TM.charts.each(p => p.invalidate()); },
   DEFS: [
     { k: 'asia', name: 'ASIA', sh: 0, eh: 8, col: '#a78bfa' },
@@ -378,7 +383,7 @@ TM.sessions = {
       for (const s of this.DEFS) {
         if (!this.cfg[s.k]) continue;
         const b0 = day + s.sh * 3600000, b1 = day + s.eh * 3600000;
-        if (b1 > t0 && b0 < t1) out.push({ k: s.k, name: s.name, col: s.col, start: Math.max(b0, t0), end: Math.min(b1, t1) });
+        if (b1 > t0 && b0 < t1) out.push({ k: s.k, name: s.name, col: s.col, sstart: b0, start: Math.max(b0, t0), end: Math.min(b1, t1) });
       }
     }
     return out;
@@ -398,6 +403,31 @@ TM.sessions = {
         ctx.globalAlpha = 0.6; ctx.fillStyle = b.col;
         ctx.font = '700 8.5px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
         ctx.fillText(b.name, x0 + 3, mp.y + 3);
+      }
+      /* first-candle open/close lines: the session's opening 1H candle
+         (candle stamped at the session start) — its open and close prices
+         drawn as horizontal lines spanning the whole session, every day */
+      if (this.cfg.lines !== false) {
+        const fi = panel.idxByTime(b.sstart);
+        if (fi != null) {
+          const k = panel.data[Math.round(fi)];
+          if (k && isFinite(k.o) && isFinite(k.c)) {
+            const lw = Math.max(1, Math.min(1.6, panel.barW() * 0.06));
+            for (const [p, dash, tag] of [[k.o, [], 'O'], [k.c, [4, 3], 'C']]) {
+              if (p < mp.range[0] || p > mp.range[1]) continue;
+              const y = panel.yP(mp, p);
+              ctx.globalAlpha = 0.85; ctx.strokeStyle = b.col; ctx.fillStyle = b.col;
+              ctx.lineWidth = lw; if (dash.length) ctx.setLineDash(dash);
+              ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+              ctx.setLineDash([]);
+              if (x1 - x0 > 54) {
+                ctx.globalAlpha = 0.9;
+                ctx.font = '700 8px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+                ctx.fillText(tag, x0 + 3, y - 2);
+              }
+            }
+          }
+        }
       }
     }
     ctx.restore();
