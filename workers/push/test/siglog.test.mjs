@@ -18,6 +18,10 @@ class KV {
 const vk = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 const b64u = (b) => Buffer.from(b).toString('base64url');
 const env = { SUBS: new KV(), PUSH_KEY: 'k', VAPID_PUBLIC: b64u(new Uint8Array(await crypto.subtle.exportKey('raw', vk.publicKey))), VAPID_PRIVATE: (await crypto.subtle.exportKey('jwk', vk.privateKey)).d };
+/* pin the live ladder to the engine's offline 1R/2R/3R: the equality test below
+   proves there is no drift between the live record and the back-test. The
+   user-configurable ladder itself is covered by the 'Custom TP ladder' block. */
+await env.SUBS.put('tpcfg', JSON.stringify({ r1: 1, r2: 2, r3: 3 }));
 
 /* 900 candles of a seeded random walk with regime changes (so there are plenty of signals) */
 let seed = 4242, px = 100;
@@ -78,11 +82,38 @@ T('live trades equal the offline backtest (time, result in R, reason)', live.len
 T('at least a few trades closed', live.length >= 3, String(live.length));
 console.log('    (' + log.signals.length + ' signals recorded, ' + live.length + ' closed, states: ' + JSON.stringify(log.signals.reduce((a, r) => (a[r.st] = (a[r.st] || 0) + 1, a), {})) + ')');
 
+console.log('Custom TP ladder (×R)');
+{
+  const env3 = { ...env, SUBS: new KV() };
+  const call3 = (path, body, key = 'k', method = 'POST') => handleRequest(new Request('https://x.example' + path, { method, headers: { 'content-type': 'application/json', ...(key ? { 'X-TM-Key': key } : {}) }, body: method === 'GET' ? undefined : JSON.stringify(body) }), env3);
+  T('config requires the key', (await call3('/siglog/config', { r1: 0.8, r2: 1.5, r3: 2.5 }, null)).status === 401);
+  T('config rejects non-ascending ratios', (await call3('/siglog/config', { r1: 2, r2: 1.5, r3: 2.5 })).status === 400);
+  T('config rejects out-of-range ratios', (await call3('/siglog/config', { r1: 0.05, r2: 1.5, r3: 2.5 })).status === 400);
+  const cfg = await (await call3('/siglog/config', { r1: 0.8, r2: 1.5, r3: 2.5 })).json();
+  T('config accepts and stores the ladder', cfg.ok === true && cfg.tp.r1 === 0.8 && cfg.tp.r2 === 1.5 && cfg.tp.r3 === 2.5, JSON.stringify(cfg));
+  await call3('/siglog/watch', { pairs: [{ sym: 'BTCUSDT', tf: '15m' }] });
+  let rec = null;
+  for (let n = START; n <= START + 150 && !rec; n++) {
+    feed = walk.slice(0, n);
+    const s = await runCron(env3, nowAt(n));
+    rec = (s.siglog && s.siglog.fresh.find((f) => f.sym === 'BTCUSDT' && f.tf === '15m')) || null;
+  }
+  T('a fresh signal was recorded with the custom ladder', !!rec, 'none in 150 candles');
+  if (rec) {
+    const R = Math.abs(rec.price - rec.sl);
+    const mult = (tp) => (rec.dir === 1 ? tp - rec.price : rec.price - tp) / R;
+    T('targets sit at 0.8/1.5/2.5 ×R of the entry', Math.abs(mult(rec.tp1) - 0.8) < 5e-3 && Math.abs(mult(rec.tp2) - 1.5) < 5e-3 && Math.abs(mult(rec.tp3) - 2.5) < 5e-3, JSON.stringify({ price: rec.price, sl: rec.sl, tp1: rec.tp1, tp2: rec.tp2, tp3: rec.tp3 }));
+  }
+  const rep = await (await call3('/siglog', null, 'k', 'GET')).json();
+  T('report echoes the active ladder', rep.tp && rep.tp.r1 === 0.8 && rep.tp.r2 === 1.5 && rep.tp.r3 === 2.5, JSON.stringify(rep.tp));
+}
+
 console.log('A trade never closes on a candle that is still forming');
 {
   const x = live.find((r) => r.reason === 'sl' || r.reason === 'tp');
   const jx = Math.round((x.tX - walk[0].t) / TF);                 // candle in which the trade exited
   const env2 = { ...env, SUBS: new KV() };
+  await env2.SUBS.put('tpcfg', JSON.stringify({ r1: 1, r2: 2, r3: 3 }));   // same ladder as the main replay
   await handleRequest(new Request('https://x.example/siglog/watch', { method: 'POST', headers: { 'X-TM-Key': 'k' }, body: JSON.stringify({ pairs: [{ sym: 'BTCUSDT', tf: '15m' }] }) }), env2);
   for (let n = START; n <= jx + 1; n++) { feed = walk.slice(0, n); await runCron(env2, nowAt(n)); }      // last step: candle jx is the forming one
   const mid = (await env2.SUBS.get('l:BTCUSDT:15m', 'json')).signals.find((r) => r.t === x.t);
