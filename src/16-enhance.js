@@ -406,18 +406,25 @@ TM.sessions = {
       }
       /* first-candle open/close lines: the session's opening 1H candle
          (candle stamped at the session start) — its open and close prices
-         drawn as horizontal lines spanning the whole session, every day */
+         drawn as horizontal lines spanning the whole session, every day.
+         Distinct high-contrast colors (NOT the session shade):
+         O = solid gold, C = dashed white, with a dark under-stroke
+         so they stay readable over any candle/background. */
       if (this.cfg.lines !== false) {
         const fi = panel.idxByTime(b.sstart);
         if (fi != null) {
           const k = panel.data[Math.round(fi)];
           if (k && isFinite(k.o) && isFinite(k.c)) {
-            const lw = Math.max(1, Math.min(1.6, panel.barW() * 0.06));
-            for (const [p, dash, tag] of [[k.o, [], 'O'], [k.c, [4, 3], 'C']]) {
+            const lw = Math.max(1.4, Math.min(2.2, panel.barW() * 0.07));
+            const OCOL = '#facc15', CCOL = '#ffffff';
+            for (const [p, dash, tag, col] of [[k.o, [], 'O', OCOL], [k.c, [5, 3], 'C', CCOL]]) {
               if (p < mp.range[0] || p > mp.range[1]) continue;
               const y = panel.yP(mp, p);
-              ctx.globalAlpha = 0.85; ctx.strokeStyle = b.col; ctx.fillStyle = b.col;
-              ctx.lineWidth = lw; if (dash.length) ctx.setLineDash(dash);
+              ctx.globalAlpha = 0.55; ctx.strokeStyle = '#000'; ctx.lineWidth = lw + 1.6;
+              if (dash.length) ctx.setLineDash(dash);
+              ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = lw;
               ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
               ctx.setLineDash([]);
               if (x1 - x0 > 54) {
