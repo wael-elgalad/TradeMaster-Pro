@@ -6564,7 +6564,9 @@ Object.assign(I18N.en, {
   ex_a_place: 'placed', ex_a_skip: 'skipped', ex_a_reject: 'rejected', ex_a_dup: 'duplicate', ex_a_killswitch: 'kill switch',
   ex_killed: 'Auto-execution was stopped automatically: the daily loss cap was hit.',
   ex_test_ok: 'Bybit connection OK', ex_test_fail: 'Bybit test failed', ex_bad: 'Check the values',
-  ex_warn: 'DEMO / TESTNET ONLY — this build has no live-trading path at all. Even in demo, auto-trading carries risk: keep sizes small, review the log, and the switch above stops everything instantly. Profits are never guaranteed.'
+  ex_warn: 'DEMO / TESTNET ONLY — this build has no live-trading path at all. Even in demo, auto-trading carries risk: keep sizes small, review the log, and the switch above stops everything instantly. Profits are never guaranteed.',
+  lg_tp: 'TP ladder (×R)', lg_tp_saved: 'TP ladder saved',
+  lg_tp_hint: 'Targets are multiples of R (the entry→stop distance) instead of the fixed 1R/2R/3R. Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it. Ascending, 0.2–10.'
 });
 Object.assign(I18N.ar, {
   lg_copy: 'نسخ', lg_copied: 'تم نسخ الأمر — الصقه في تطبيق التداول', lg_order: 'الأمر',
@@ -6579,7 +6581,9 @@ Object.assign(I18N.ar, {
   ex_a_place: 'تنفيذ', ex_a_skip: 'تخطي', ex_a_reject: 'رفض', ex_a_dup: 'مكرر', ex_a_killswitch: 'إيقاف طارئ',
   ex_killed: 'تم إيقاف التنفيذ الآلي تلقائيًا: حد الخسارة اليومية اتعدى.',
   ex_test_ok: 'اتصال Bybit سليم', ex_test_fail: 'اختبار Bybit فشل', ex_bad: 'راجع القيم',
-  ex_warn: 'تجريبي فقط (demo/testnet) — هذا الإصدار لا يملك أي مسار لحساب حقيقي إطلاقًا. حتى في التجريبي التنفيذ الآلي فيه مخاطرة: خلي الأحجام صغيرة، وراجع السجل، والمفتاح فوق بيقفل كل حاجة فورًا. الأرباح ليست مضمونة أبدًا.'
+  ex_warn: 'تجريبي فقط (demo/testnet) — هذا الإصدار لا يملك أي مسار لحساب حقيقي إطلاقًا. حتى في التجريبي التنفيذ الآلي فيه مخاطرة: خلي الأحجام صغيرة، وراجع السجل، والمفتاح فوق بيقفل كل حاجة فورًا. الأرباح ليست مضمونة أبدًا.',
+  lg_tp: 'سلم الأهداف (×R)', lg_tp_saved: 'تم حفظ سلم الأهداف',
+  lg_tp_hint: 'الأهداف بتتحدد كمضاعفات من R (المسافة بين الدخول والستوب) بدل الثابت 1R/2R/3R. بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها. تصاعدية، من 0.2 لـ 10.'
 });
 
 TM.ui.siglog = {
@@ -6637,7 +6641,18 @@ TM.ui.siglog = {
       try { await this.api('/siglog/watch', { pairs }); TM.toast(TM.t('lg_saved'), 'ok'); this.load(out); } catch (e) { TM.toast(e.message, 'err', 6000); }
     } });
     body.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_watch') }), symRow, TM.el('div', { class: 'sec-h', text: TM.t('lg_tfs') }), tfRow, note,
-      TM.el('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, save, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_refresh'), onclick: () => this.load(out, sel, symRow, tfRow, upd) })), out);
+      TM.el('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, save, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_refresh'), onclick: () => this.load(out, sel, symRow, tfRow, upd) })),
+      TM.el('div', { class: 'sec-h', text: TM.t('lg_tp') }),
+      TM.el('div', { class: 'hint', style: 'margin-bottom:6px', text: TM.t('lg_tp_hint') }),
+      TM.el('div', { style: 'display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px' },
+        TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: 'TP1 ×R' }), TM.el('input', { id: 'lg-tp1', type: 'number', step: '0.1', style: 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);width:64px' })),
+        TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: 'TP2 ×R' }), TM.el('input', { id: 'lg-tp2', type: 'number', step: '0.1', style: 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);width:64px' })),
+        TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: 'TP3 ×R' }), TM.el('input', { id: 'lg-tp3', type: 'number', step: '0.1', style: 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);width:64px' })),
+        TM.el('button', { class: 'btn primary sm', text: TM.t('lg_save'), onclick: async () => {
+          const v = (id) => +TM.$('#' + id).value;
+          try { const r = await this.api('/siglog/config', { r1: v('lg-tp1'), r2: v('lg-tp2'), r3: v('lg-tp3') }); if (r.error) throw new Error(r.error); TM.toast(TM.t('lg_tp_saved'), 'ok'); }
+          catch (e) { TM.toast(e.message || TM.t('ex_bad'), 'err', 6000); }
+        } })), out);
     TM.openModal({ title: TM.t('lg_title'), icon: 'flask', body, xwide: true });
     this.load(out, sel, symRow, tfRow, upd);
   },
@@ -6646,6 +6661,7 @@ TM.ui.siglog = {
     out.innerHTML = ''; out.append(TM.el('div', { class: 'empty-note', text: TM.t('sg_loading') }));
     try {
       const [d, ex] = await Promise.all([this.api('/siglog'), this.api('/exec/status').catch(() => null)]);
+      if (d.tp) ['lg-tp1', 'lg-tp2', 'lg-tp3'].forEach((id, i) => { const e = TM.$('#' + id); if (e) e.value = d.tp['r' + (i + 1)]; });
       if (sel) {                                              // reflect the saved watchlist in the chips
         sel.syms.clear(); sel.tfs.clear();
         d.watch.pairs.forEach(p => { sel.syms.add(p.sym); sel.tfs.add(p.tf); });
