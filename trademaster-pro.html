@@ -8761,7 +8761,7 @@ TM.poscalc = {
     const riskAmount = capital * riskPct / 100;
     const dist = Math.abs(entry - stop);
     const ok = [capital, riskPct, entry, stop].every(v => isFinite(v) && v > 0) && dist > 0;
-    if (!ok) return { riskAmount: isFinite(riskAmount) && riskAmount > 0 ? riskAmount : null, dist: isFinite(dist) ? dist : null, qty: null, notional: null, leverage: null };
+    if (!ok) return { riskAmount: isFinite(riskAmount) && riskAmount > 0 ? riskAmount : null, dist: isFinite(dist) ? dist : null, qty: null, notional: null, leverage: capital > 0 ? notional / capital : null };
     const qty = riskAmount / dist;
     const notional = qty * entry;
     return { riskAmount, dist, qty, notional, leverage: capital > 0 ? notional / capital : null };
@@ -8990,20 +8990,20 @@ TM.sessions = {
         ctx.font = '700 8.5px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
         ctx.fillText(b.name, x0 + 3, mp.y + 3);
       }
-      /* first-candle open/close lines: the session's opening 1H candle
-         (candle stamped at the session start) — its open and close prices
-         drawn as horizontal lines spanning the whole session, every day.
-         Distinct high-contrast colors (NOT the session shade):
-         O = solid gold, C = dashed white, with a dark under-stroke
+      /* first-candle high/low lines: the session's opening 1H candle
+         (candle stamped at the session start) — its high and low prices
+         (wick tips) drawn as horizontal lines spanning the whole session,
+         every day. Distinct high-contrast colors (NOT the session shade):
+         H = solid gold, L = dashed white, with a dark under-stroke
          so they stay readable over any candle/background. */
       if (this.cfg.lines !== false) {
         const fi = panel.idxByTime(b.sstart);
         if (fi != null) {
           const k = panel.data[Math.round(fi)];
-          if (k && isFinite(k.o) && isFinite(k.c)) {
+          if (k && isFinite(k.h) && isFinite(k.l)) {
             const lw = Math.max(1.4, Math.min(2.2, panel.barW() * 0.07));
-            const OCOL = '#facc15', CCOL = '#ffffff';
-            for (const [p, dash, tag, col] of [[k.o, [], 'O', OCOL], [k.c, [5, 3], 'C', CCOL]]) {
+            const HCOL = '#facc15', LCOL = '#ffffff';
+            for (const [p, dash, tag, col] of [[k.h, [], 'H', HCOL], [k.l, [5, 3], 'L', LCOL]]) {
               if (p < mp.range[0] || p > mp.range[1]) continue;
               const y = panel.yP(mp, p);
               ctx.globalAlpha = 0.55; ctx.strokeStyle = '#000'; ctx.lineWidth = lw + 1.6;
@@ -9033,7 +9033,7 @@ TM.spark = {
   pts(closes, w, h) {
     if (!closes || closes.length < 2 || w <= 2 || h <= 4) return null;
     let mn = Infinity, mx = -Infinity;
-    for (const c of closes) { if (!isFinite(c)) return null; if (c < mn) mn = c; if (c > mx) mx = c; }
+    for (const c of closes) { if (!isFinite(c)) return null; if (c < mn) mn = c; if (c > mx) mx = -Infinity; if (c > mx) mx = c; }
     const span = mx - mn || 1;
     const out = [];
     for (let i = 0; i < closes.length; i++) out.push({ x: 1 + i / (closes.length - 1) * (w - 2), y: h - 2 - (closes[i] - mn) / span * (h - 4) });
@@ -9156,7 +9156,7 @@ TM.paper = {
   unreal() {
     let u = 0;
     for (const t of TM.store.get('portfolio', [])) {
-      if (t.exit != null) continue;
+      if (t.exit == null) continue;
       const p = TM.ui.portfolio.pnl(t);
       if (p != null) u += p;
     }
