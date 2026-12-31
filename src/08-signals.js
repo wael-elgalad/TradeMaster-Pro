@@ -7,7 +7,8 @@ TM.signals = {
   sens: TM.store.get('sigSens', 'med'),
   TH: { low: { sb: 32, b: 14, s: -14, ss: -32 }, med: { sb: 42, b: 20, s: -20, ss: -42 }, high: { sb: 52, b: 30, s: -30, ss: -52 } },
   setSens(s) { TM.signals.sens = s; TM.store.set('sigSens', s); },
-  MIN_GAP: 5,
+  MIN_GAP: 12,   /* min candles between same-direction signals (was 5 — overtrading) */
+  ADX_MIN: 20,   /* quality gate: no signal unless ADX shows a real trend */
 
   /* Every value at index i below is built from bars 0..i only, so a past
      signal is identical to what was visible when that bar closed.
@@ -297,6 +298,8 @@ TM.signals = {
       let lastDir = 0, lastI = -999;
       const start = Math.max(30, panel.data.length - 900);
       for (let i = start; i < panel.data.length - 1; i++) {
+        const adxV = this._pre(panel).adx.adx[i];
+        if (!(adxV >= this.ADX_MIN)) continue;             /* ADX gate: no trend → no signal */
         const sc = this.scoreAt(panel, i);
         const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
         if (dir === 0) continue;
@@ -308,8 +311,9 @@ TM.signals = {
     }
     /* live (provisional) on the forming bar */
     const last = panel.data.length - 1;
+    const adxV = this._pre(panel).adx.adx[last];
     const sc = this.scoreAt(panel, last);
-    const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
+    const dir = adxV >= this.ADX_MIN ? (sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0) : 0;
     const prevLive = panel.liveSignal;
     if (dir === 0) panel.liveSignal = null;
     else if (!prevLive || prevLive.dir !== dir || panel.data[last].t !== prevLive.t) {

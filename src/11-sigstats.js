@@ -28,6 +28,8 @@ TM.sigstats = {
     const S = TM.signals, th = S.TH[S.sens], out = [];
     let lastDir = 0, lastI = -999;
     for (let i = 30; i < panel.data.length - 1; i++) {
+      const adxV = S._pre(panel).adx.adx[i];
+      if (!(adxV >= S.ADX_MIN)) continue;                 /* ADX gate — mirrors TM.signals.computePanel */
       const sc = S.scoreAt(panel, i);
       const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
       if (dir === 0) continue;
