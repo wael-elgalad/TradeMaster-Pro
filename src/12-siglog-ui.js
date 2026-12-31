@@ -26,7 +26,8 @@ Object.assign(I18N.en, {
   lg_tp: 'TP ladder (×R)', lg_tp_saved: 'TP ladder saved',
   lg_tp_hint: 'Targets are multiples of R (the entry→stop distance) instead of the fixed 1R/2R/3R. Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it. Ascending, 0.2–10.',
   lg_sl: 'Stop loss (×ATR)', lg_sl_saved: 'Stop-loss setting saved',
-  lg_sl_hint: 'The stop distance is the wider of the entry candle low/high and ATR × this multiple (engine default 1.2). Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it, and the TP ladder follows from the new R. Wider stop = fewer stop-outs, smaller position for the same risk %. 0.5–5.'
+  lg_sl_hint: 'The stop distance is the wider of the entry candle low/high and ATR × this multiple (engine default 1.2). Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it, and the TP ladder follows from the new R. Wider stop = fewer stop-outs, smaller position for the same risk %. 0.5–5.',
+  lg_sltp: 'SL / targets'
 });
 Object.assign(I18N.ar, {
   lg_copy: 'نسخ', lg_copied: 'تم نسخ الأمر — الصقه في تطبيق التداول', lg_order: 'الأمر',
@@ -45,7 +46,8 @@ Object.assign(I18N.ar, {
   lg_tp: 'سلم الأهداف (×R)', lg_tp_saved: 'تم حفظ سلم الأهداف',
   lg_tp_hint: 'الأهداف بتتحدد كمضاعفات من R (المسافة بين الدخول والستوب) بدل الثابت 1R/2R/3R. بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها. تصاعدية، من 0.2 لـ 10.',
   lg_sl: 'الاستوب لوس (×ATR)', lg_sl_saved: 'تم حفظ إعدادات الاستوب',
-  lg_sl_hint: 'مسافة الستوب بتتحدد بالأوسع بين قاع/سقف شمعة الدخول و ATR × المضاعف ده (افتراضي المحرك 1.2). بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها، وسلم الأهداف بيتحسب من الستوب الجديد تلقائيًا. ستوب أوسع = خروج أقل من السوق وحجم أصغر لنفس نسبة المخاطرة. من 0.5 لـ 5.'
+  lg_sl_hint: 'مسافة الستوب بتتحدد بالأوسع بين قاع/سقف شمعة الدخول و ATR × المضاعف ده (افتراضي المحرك 1.2). بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها، وسلم الأهداف بيتحسب من الستوب الجديد تلقائيًا. ستوب أوسع = خروج أقل من السوق وحجم أصغر لنفس نسبة المخاطرة. من 0.5 لـ 5.',
+  lg_sltp: 'ستوب / أهداف'
 });
 
 TM.ui.siglog = {
@@ -70,6 +72,10 @@ TM.ui.siglog = {
     return dir + ' ' + r.sym + ' (' + r.tf + ')\n' +
       'Entry: ' + this.fpx(r.price) + ' | SL: ' + this.fpx(r.sl) + '\n' +
       'TP1: ' + this.fpx(r.tp1) + ' | TP2: ' + this.fpx(r.tp2) + ' | TP3: ' + this.fpx(r.tp3);
+  },
+  sltp(r) {
+    const f = (v) => (v == null || !isFinite(+v)) ? '—' : this.fpx(v);
+    return f(r.sl) + ' · ' + f(r.tp1) + '/' + f(r.tp2) + '/' + f(r.tp3);
   },
   async copyTxt(t) {
     try { await navigator.clipboard.writeText(t); }
@@ -161,10 +167,12 @@ TM.ui.siglog = {
         TM.el('td', { class: 'num', text: p.summary ? S.fP(p.summary.winRate) : '—' }), TM.el('td', { class: 'num ' + (p.summary ? S.cls(p.summary.avgR) : ''), text: p.summary ? S.fR(p.summary.avgR) : '—' }),
         TM.el('td', { class: 'num', text: p.open || 0 }), TM.el('td', { class: 'num', text: p.pending || 0 })))))));
     if (d.recent.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_recent') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:240px' }, TM.el('table', { class: 'tbl' },
-      TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), 'Time', TM.t('side'), TM.t('sg_score'), 'R', TM.t('sg_reason'), '', TM.t('lg_copy')].map(h => TM.el('th', { text: h })))),
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), 'Time', TM.t('side'), TM.t('sg_score'), 'R', TM.t('lg_sltp'), TM.t('sg_reason'), '', TM.t('lg_copy')].map(h => TM.el('th', { text: h })))),
       TM.el('tbody', {}, d.recent.map(r => TM.el('tr', {},
         TM.el('td', { text: r.sym + ' ' + r.tf }), TM.el('td', { text: TM.fmt.dt(r.t, TM.TF_MIN[r.tf]) }), TM.el('td', { class: r.dir === 1 ? 'up' : 'down', text: r.dir === 1 ? TM.t('long') : TM.t('short') }),
-        TM.el('td', { class: 'num', text: r.score }), TM.el('td', { class: 'num ' + (r.r != null ? S.cls(r.r) : ''), text: r.r != null ? S.fR(r.r) : '' }), TM.el('td', { text: r.reason || '' }),
+        TM.el('td', { class: 'num', text: r.score }), TM.el('td', { class: 'num ' + (r.r != null ? S.cls(r.r) : ''), text: r.r != null ? S.fR(r.r) : '' }),
+        TM.el('td', { class: 'hint', text: this.sltp(r) }),
+        TM.el('td', { text: r.reason || '' }),
         TM.el('td', { class: 'hint', text: TM.t('lg_' + r.st) }),
         TM.el('td', {}, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_copy'), onclick: () => this.copyTxt(this.orderText(r)) }))))))));
     if (ex) {
