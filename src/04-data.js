@@ -26,9 +26,9 @@ const SYMBOLS = [
   { s: 'EURUSD', name: 'Euro / U.S. Dollar', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'EURUSD=X', base: 1.085, dvol: 0.55, vbase: 6e9 },
   { s: 'GBPUSD', name: 'British Pound / U.S. Dollar', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'GBPUSD=X', base: 1.268, dvol: 0.62, vbase: 4e9 },
   { s: 'USDJPY', name: 'U.S. Dollar / Japanese Yen', ex: 'FX', cls: 'forex', quote: 'JPY', tick: 0.001, digits: 3, session: '24/5', src: 'yahoo', y: 'USDJPY=X', base: 151.2, dvol: 0.60, vbase: 5e9 },
-  { s: 'USDCHF', name: 'U.S. Dollar / Swiss Franc', ex: 'FX', cls: 'forex', quote: 'CHF', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'USDCHF=X', base: 0.897, dvol: 0.52, vbase: 2e9 },
+  { s: 'USDCHF', name: 'U.S. Dollar / Swiss Franc', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'USDCHF=X', base: 0.897, dvol: 0.52, vbase: 2e9 },
   { s: 'AUDUSD', name: 'Australian Dollar / U.S. Dollar', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'AUDUSD=X', base: 0.659, dvol: 0.58, vbase: 2.4e9 },
-  { s: 'USDCAD', name: 'U.S. Dollar / Canadian Dollar', ex: 'FX', cls: 'forex', quote: 'CAD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'USDCAD=X', base: 1.358, dvol: 0.5, vbase: 2.4e9 },
+  { s: 'USDCAD', name: 'U.S. Dollar / Canadian Dollar', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'USDCAD=X', base: 1.358, dvol: 0.5, vbase: 2.4e9 },
   { s: 'NZDUSD', name: 'New Zealand Dollar / U.S. Dollar', ex: 'FX', cls: 'forex', quote: 'USD', tick: 0.00001, digits: 5, session: '24/5', src: 'yahoo', y: 'NZDUSD=X', base: 0.609, dvol: 0.6, vbase: 1.4e9 },
   { s: 'EURJPY', name: 'Euro / Japanese Yen', ex: 'FX', cls: 'forex', quote: 'JPY', tick: 0.001, digits: 3, session: '24/5', src: 'yahoo', y: 'EURJPY=X', base: 164.1, dvol: 0.66, vbase: 2.2e9 },
   { s: 'GBPJPY', name: 'British Pound / Japanese Yen', ex: 'FX', cls: 'forex', quote: 'JPY', tick: 0.001, digits: 3, session: '24/5', src: 'yahoo', y: 'GBPJPY=X', base: 191.8, dvol: 0.78, vbase: 1.8e9 },
@@ -45,7 +45,7 @@ const SYMBOLS = [
   { s: 'NFLX', name: 'Netflix Inc.', ex: 'NASDAQ', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'NFLX', base: 612.5, dvol: 2.0, vbase: 4e9 },
   { s: 'AMD', name: 'Advanced Micro Devices', ex: 'NASDAQ', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'AMD', base: 145.4, dvol: 2.8, vbase: 6e9 },
   { s: 'INTC', name: 'Intel Corporation', ex: 'NASDAQ', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'INTC', base: 35.6, dvol: 2.4, vbase: 4e9 },
-  { s: 'JPM', name: 'JPMorgan Chase & Co.', ex: 'NYSE', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'JPM', base: 196.6, dvol: 1.3, vbase: 4e9 },
+  { s: 'JPM', name: 'JPMorgan Chase & Co.', ex: 'NYSE', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'JPM', base: 196.6, dvol: 1.3, vbase: 5e9 },
   { s: 'KO', name: 'The Coca-Cola Company', ex: 'NYSE', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'KO', base: 61.0, dvol: 0.9, vbase: 1.6e9 },
   { s: 'MCD', name: "McDonald's Corporation", ex: 'NYSE', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'MCD', base: 292.7, dvol: 1.0, vbase: 1.4e9 },
   { s: 'BA', name: 'The Boeing Company', ex: 'NYSE', cls: 'stock', quote: 'USD', tick: 0.01, digits: 2, session: '09:30-16:00 ET', src: 'yahoo', y: 'BA', base: 168.0, dvol: 2.1, vbase: 3e9 },
@@ -364,20 +364,28 @@ const ECB = {
 TM.ECB = ECB;
 TM.ECB_TF = { '1d': 1, '1w': 1, '1M': 1 };
 
-/* WebSocket manager: kline/ticker streams with auto-reconnect */
+/* WebSocket manager: kline/ticker streams with auto-reconnect.
+   The chart "freezing" until a manual reload had two roots here: the old retry
+   cap surrendered forever after 8 failed reconnects (flaky mobile networks),
+   and backgrounded PWAs get their socket killed without any close event —
+   nothing ever fired to reconnect on return. So: retries never give up
+   (backoff capped at 15s), a watchdog force-heals a socket gone silent, and
+   coming back to the foreground re-checks the connection instantly. */
 const WS = {
-  sock: null, want: new Map(), handlers: new Map(), tries: 0, alive: false,
-  ensure() {
+  sock: null, want: new Map(), handlers: new Map(), tries: 0, alive: false, lastMsg: 0,
+  ensure(force) {
     const spec = Array.from(WS.want.keys()).sort().join('/');
-    if (WS.sock && WS.sock._spec === spec) return;
-    if (WS.sock) { try { WS.sock.close(); } catch (e) {} WS.sock = null; }
+    if (WS.sock && WS.sock._spec === spec && !force) return;
+    if (WS.sock) { WS.sock._noretry = true; try { WS.sock.close(); } catch (e) {} WS.sock = null; }
     if (!spec) { WS.alive = false; return; }
     let s;
     try { s = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + spec); } catch (e) { WS.alive = false; return; }
     s._spec = spec;
     WS.sock = s;
-    s.onopen = () => { WS.tries = 0; WS.alive = true; TM.bus.emit('wsState', true); };
+    WS.lastMsg = Date.now();
+    s.onopen = () => { WS.tries = 0; WS.alive = true; WS.lastMsg = Date.now(); TM.bus.emit('wsState', true); };
     s.onmessage = (ev) => {
+      WS.lastMsg = Date.now();
       try {
         const m = JSON.parse(ev.data);
         if (!m.stream) return;
@@ -387,7 +395,12 @@ const WS = {
     };
     s.onclose = () => {
       WS.alive = false; TM.bus.emit('wsState', false);
-      if (WS.want.size && WS.tries < 8) { WS.tries++; setTimeout(() => { if (WS.want.size) WS.ensure(); }, 1200 * WS.tries); }
+      /* forget a naturally-dead socket: ensure() must not mistake it for a
+         live one just because its stream spec still matches (this was the
+         real reason auto-reconnect never rebuilt the connection) */
+      if (WS.sock === s) WS.sock = null;
+      if (s._noretry) return; /* deliberate close (spec change / heal): a fresh socket already replaces it */
+      if (WS.want.size) { WS.tries++; setTimeout(() => { if (WS.want.size) WS.ensure(); }, Math.min(1200 * WS.tries, 15000)); }
     };
     s.onerror = () => { try { s.close(); } catch (e) {} };
   },
@@ -402,6 +415,24 @@ const WS = {
   },
   get state() { return WS.alive ? 'ws' : (WS.want.size ? 'connecting' : 'idle'); }
 };
+/* silence watchdog: Binance kline/ticker streams push at least every ~2s, so
+   45s of quiet means the socket is half-dead (the classic state after the OS
+   suspends the app in the background — no close event ever arrives) */
+setInterval(() => {
+  if (!WS.want.size || document.hidden) return;
+  const s = WS.sock;
+  if (!s || s.readyState === 3) { WS.ensure(true); return; }
+  if (s.readyState !== 1) return; /* connecting / closing — let it finish */
+  if (Date.now() - WS.lastMsg > 45000) { WS.tries = 0; WS.ensure(true); }
+}, 10000);
+/* returning to the foreground: heal immediately instead of waiting for the
+   next watchdog tick, and give the user's retry budget a fresh start */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !WS.want.size) return;
+  WS.tries = 0;
+  const s = WS.sock;
+  if (!s || s.readyState >= 2 || Date.now() - WS.lastMsg > 20000) WS.ensure(true);
+});
 
 /* ---------------- central data manager ---------------- */
 TM.tickers = {};   // SYM -> {price, pct, high, low, vol, ts}
@@ -447,6 +478,10 @@ TM.data = {
 
   async loadPanel(panel, opts) {
     opts = opts || {};
+    /* a reload (symbol / TF / relay change) must first drop the panel's old
+       stream + poll timer, otherwise stale pollers and kline handlers stack
+       up and slowly choke the app (the "chart hangs after a while" bug) */
+    this.unsubscribePanel(panel);
     panel.loading = true; panel.render();
     panel._bb = null; /* last raw base-interval bar cache (WS bucket merge) */
     const meta = SYM_MAP[panel.symbol] || SYMBOLS[0];
@@ -500,6 +535,7 @@ TM.data = {
   },
 
   subscribePanel(panel) {
+    if (panel._klineStream) { WS.unsub(panel._klineStream, panel._klineFn); panel._klineStream = null; } /* self-heal: never stack kline handlers */
     const baseIv = TM.BINANCE_TF[panel.tf];
     const stream = panel.symbol.toLowerCase() + '@kline_' + baseIv;
     const baseMs = TM.TF_MS[baseIv] || TM.TF_MS[panel.tf] || 60000;
@@ -543,6 +579,7 @@ TM.data = {
 
   /* polling updater for Yahoo / ECB panels (no public WebSocket exists) */
   subscribePoll(panel) {
+    if (panel._pollTimer) { clearInterval(panel._pollTimer); panel._pollTimer = null; } /* self-heal: never stack pollers */
     const sym = panel.symbol, tf = panel.tf;
     const fn = async () => {
       if (document.hidden || panel._pollBusy) return;
@@ -625,10 +662,14 @@ TM.data = {
       try {
         const arr = await Binance.tickers24h(live);
         arr.forEach(t => { TM.tickers[t.symbol] = { price: +t.lastPrice, pct: +t.priceChangePercent, high: +t.highPrice, low: +t.lowPrice, vol: +t.quoteVolume, ts: Date.now(), live: true }; });
-        live.forEach(s => WS.sub(s.toLowerCase() + '@ticker', (d) => {
-          TM.tickers[s] = { price: +d.c, pct: +d.P, high: +d.h, low: +d.l, vol: +d.q, ts: Date.now(), live: true };
-          TM.bus.emit('tick', s, +d.c);
-        }));
+        live.forEach(s => {
+          const st = s.toLowerCase() + '@ticker';
+          if (WS.handlers.get(st) && WS.handlers.get(st).size) return; /* already streaming — never stack duplicate handlers */
+          WS.sub(st, (d) => {
+            TM.tickers[s] = { price: +d.c, pct: +d.P, high: +d.h, low: +d.l, vol: +d.q, ts: Date.now(), live: true };
+            TM.bus.emit('tick', s, +d.c);
+          });
+        });
         Binance.ok = true;
       } catch (e) { TM.log('Ticker fetch failed: ' + e.message, 'warn'); }
     }
