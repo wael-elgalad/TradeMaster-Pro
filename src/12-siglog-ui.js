@@ -24,7 +24,9 @@ Object.assign(I18N.en, {
   ex_test_ok: 'Bybit connection OK', ex_test_fail: 'Bybit test failed', ex_bad: 'Check the values',
   ex_warn: 'DEMO / TESTNET ONLY — this build has no live-trading path at all. Even in demo, auto-trading carries risk: keep sizes small, review the log, and the switch above stops everything instantly. Profits are never guaranteed.',
   lg_tp: 'TP ladder (×R)', lg_tp_saved: 'TP ladder saved',
-  lg_tp_hint: 'Targets are multiples of R (the entry→stop distance) instead of the fixed 1R/2R/3R. Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it. Ascending, 0.2–10.'
+  lg_tp_hint: 'Targets are multiples of R (the entry→stop distance) instead of the fixed 1R/2R/3R. Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it. Ascending, 0.2–10.',
+  lg_sl: 'Stop loss (×ATR)', lg_sl_saved: 'Stop-loss setting saved',
+  lg_sl_hint: 'The stop distance is the wider of the entry candle low/high and ATR × this multiple (engine default 1.2). Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it, and the TP ladder follows from the new R. Wider stop = fewer stop-outs, smaller position for the same risk %. 0.5–5.'
 });
 Object.assign(I18N.ar, {
   lg_copy: 'نسخ', lg_copied: 'تم نسخ الأمر — الصقه في تطبيق التداول', lg_order: 'الأمر',
@@ -41,7 +43,9 @@ Object.assign(I18N.ar, {
   ex_test_ok: 'اتصال Bybit سليم', ex_test_fail: 'اختبار Bybit فشل', ex_bad: 'راجع القيم',
   ex_warn: 'تجريبي فقط (demo/testnet) — هذا الإصدار لا يملك أي مسار لحساب حقيقي إطلاقًا. حتى في التجريبي التنفيذ الآلي فيه مخاطرة: خلي الأحجام صغيرة، وراجع السجل، والمفتاح فوق بيقفل كل حاجة فورًا. الأرباح ليست مضمونة أبدًا.',
   lg_tp: 'سلم الأهداف (×R)', lg_tp_saved: 'تم حفظ سلم الأهداف',
-  lg_tp_hint: 'الأهداف بتتحدد كمضاعفات من R (المسافة بين الدخول والستوب) بدل الثابت 1R/2R/3R. بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها. تصاعدية، من 0.2 لـ 10.'
+  lg_tp_hint: 'الأهداف بتتحدد كمضاعفات من R (المسافة بين الدخول والستوب) بدل الثابت 1R/2R/3R. بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها. تصاعدية، من 0.2 لـ 10.',
+  lg_sl: 'الاستوب لوس (×ATR)', lg_sl_saved: 'تم حفظ إعدادات الاستوب',
+  lg_sl_hint: 'مسافة الستوب بتتحدد بالأوسع بين قاع/سقف شمعة الدخول و ATR × المضاعف ده (افتراضي المحرك 1.2). بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها، وسلم الأهداف بيتحسب من الستوب الجديد تلقائيًا. ستوب أوسع = خروج أقل من السوق وحجم أصغر لنفس نسبة المخاطرة. من 0.5 لـ 5.'
 });
 
 TM.ui.siglog = {
@@ -110,6 +114,15 @@ TM.ui.siglog = {
           const v = (id) => +TM.$('#' + id).value;
           try { const r = await this.api('/siglog/config', { r1: v('lg-tp1'), r2: v('lg-tp2'), r3: v('lg-tp3') }); if (r.error) throw new Error(r.error); TM.toast(TM.t('lg_tp_saved'), 'ok'); }
           catch (e) { TM.toast(e.message || TM.t('ex_bad'), 'err', 6000); }
+        } })),
+      TM.el('div', { class: 'sec-h', text: TM.t('lg_sl') }),
+      TM.el('div', { class: 'hint', style: 'margin-bottom:6px', text: TM.t('lg_sl_hint') }),
+      TM.el('div', { style: 'display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px' },
+        TM.el('label', { style: 'display:inline-flex;flex-direction:column;gap:2px;font-size:10px;color:var(--text-faint)' }, TM.el('span', { text: 'ATR ×' }), TM.el('input', { id: 'lg-sl', type: 'number', step: '0.1', min: '0.5', max: '5', style: 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);width:64px' })),
+        TM.el('button', { class: 'btn primary sm', text: TM.t('lg_save'), onclick: async () => {
+          const v = (id) => +TM.$('#' + id).value;
+          try { const r = await this.api('/siglog/config', { atr: v('lg-sl') }); if (r.error) throw new Error(r.error); TM.toast(TM.t('lg_sl_saved'), 'ok'); }
+          catch (e) { TM.toast(e.message || TM.t('ex_bad'), 'err', 6000); }
         } })), out);
     TM.openModal({ title: TM.t('lg_title'), icon: 'flask', body, xwide: true });
     this.load(out, sel, symRow, tfRow, upd);
@@ -120,6 +133,7 @@ TM.ui.siglog = {
     try {
       const [d, ex] = await Promise.all([this.api('/siglog'), this.api('/exec/status').catch(() => null)]);
       if (d.tp) ['lg-tp1', 'lg-tp2', 'lg-tp3'].forEach((id, i) => { const e = TM.$('#' + id); if (e) e.value = d.tp['r' + (i + 1)]; });
+      if (d.sl) { const e = TM.$('#lg-sl'); if (e) e.value = d.sl.atr; }
       if (sel) {                                              // reflect the saved watchlist in the chips
         sel.syms.clear(); sel.tfs.clear();
         d.watch.pairs.forEach(p => { sel.syms.add(p.sym); sel.tfs.add(p.tf); });
