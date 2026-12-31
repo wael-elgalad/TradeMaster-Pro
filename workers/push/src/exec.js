@@ -221,7 +221,7 @@ export async function executeSignal(env, rec, meter, now = Date.now()) {
     ladders.push({ tp, qty: q, ok: tr.retCode === 0, msg: tr.retCode === 0 ? '' : tr.retCode + ' ' + tr.retMsg });
   }
 
-  const detail = 'qty ' + entry.qty + (ladders.length ? ' · TP ' + ladders.map((l) => (l.ok ? '' : 'FAIL ') + fmtPx(l.tp, inst.tick) + ' × ' + fmtQty(l.qty, inst.qtyStep)).join(' | ') : ' · no TP ladder — set targets manually');
+  const detail = 'qty ' + entry.qty + ' · SL ' + fmtPx(rec.sl, inst.tick) + (ladders.length ? ' · TP ' + ladders.map((l) => (l.ok ? '' : 'FAIL ') + fmtPx(l.tp, inst.tick) + ' × ' + fmtQty(l.qty, inst.qtyStep)).join(' | ') : ' · no TP ladder — set targets manually');
   await logExec(env, { act: 'place', sym, tf, sig: rec.t, detail: detail + ' · ' + cfg.mode }, meter);
   const dk = DAY(now), dd = (await env.SUBS.get(dk, 'json')) || { date: dk.slice(6), trades: 0, lossR: 0 };
   dd.trades++;
