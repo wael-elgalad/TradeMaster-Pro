@@ -12,7 +12,7 @@
      POST /test          → send a test notification     (X-TM-Key)
      GET  /siglog        → live signal record + statistics (X-TM-Key)
      POST /siglog/watch  → choose the pairs to record       (X-TM-Key)
-     POST /siglog/config → custom TP ladder in R (r1<r2<r3)  (X-TM-Key)
+     POST /siglog/config → custom TP ladder in R (r1<r2<r3) / stop-loss ATR multiple (atr)  (X-TM-Key)
      GET  /exec/status   → auto-execution config, day counters, log (X-TM-Key)
      POST /exec/config   → set auto-execution config / kill switch (X-TM-Key)
      POST /exec/test     → verify Bybit (demo) + Telegram connectivity (X-TM-Key)
@@ -25,7 +25,7 @@
    ============================================================ */
 import { sendPush, b64u } from './webpush.js';
 import { evaluate, fetchSeries, supported } from './alerts.js';
-import { setWatch, runSigLog, report, setTpCfg } from './siglog.js';
+import { setWatch, runSigLog, report, setTpCfg, setSlCfg } from './siglog.js';
 import { executeSignal, bookResult, getCfg, setCfg, testBybit, status as execStatus } from './exec.js';
 import { tgConfigured, sendTelegram, formatSignal, suggestQty } from './telegram.js';
 
@@ -115,7 +115,7 @@ export async function handleRequest(request, env) {
     return json(r, r.error ? 400 : 200, cors);
   }
   if (url.pathname === '/siglog/config') {
-    const r = await setTpCfg(env, body);
+    const r = body.atr !== undefined ? await setSlCfg(env, body) : await setTpCfg(env, body);
     return json(r, r.error ? 400 : 200, cors);
   }
   if (url.pathname === '/exec/config') {

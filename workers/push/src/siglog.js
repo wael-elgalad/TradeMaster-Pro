@@ -44,6 +44,32 @@ export async function setTpCfg(env, o, now = Date.now()) {
   return { ok: true, tp: c };
 }
 
+/* ---------------- custom stop loss (ATR multiple) ----------------
+   The engine's stop is: BUY → min(candle low, close − 1.2·ATR), SELL → the
+   mirror. This setting picks the ATR multiple (0.5–5, engine default 1.2).
+   Recomputed on the same closed candle exactly like the engine (_mkSignal),
+   applied to every NEWLY recorded signal; the TP ladder then follows from the
+   new R (the entry→stop distance), so the live-record simulation, Telegram and
+   the Bybit demo orders all stay consistent. Wider stop = fewer stop-outs but
+   a smaller position for the same risk %. */
+const DEF_SL = { atr: 1.2 };
+export async function getSlCfg(env) { return Object.assign({}, DEF_SL, (await env.SUBS.get('slcfg', 'json')) || {}); }
+export async function setSlCfg(env, o, now = Date.now()) {
+  const m = +o.atr;
+  if (!isFinite(m) || m < 0.5 || m > 5) return { error: 'sl atr multiple must be a number in 0.5–5' };
+  const c = { atr: m };
+  await env.SUBS.put('slcfg', JSON.stringify(Object.assign({ updated: now }, c)));
+  return { ok: true, sl: c };
+}
+export const withSl = (z, candles, c) => {
+  const atrV = z.atr;
+  if (!(atrV > 0) || !c || !Array.isArray(candles)) return {};
+  const k = candles.find((x) => x.t === z.t);            // the closed candle that produced the signal
+  if (!k) return {};
+  const sl = z.dir === 1 ? Math.min(k.l, k.c - c.atr * atrV) : Math.max(k.h, k.c + c.atr * atrV);
+  return { sl: +sl.toFixed(decOf(z.price)) };
+};
+
 export async function getWatch(env) { return (await env.SUBS.get('w', 'json')) || { pairs: [], since: null }; }
 
 export async function setWatch(env, pairs, now = Date.now()) {
@@ -65,7 +91,7 @@ const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strengt
 /* one pair: record new signals, advance the state of the open ones. Returns true when the log changed.
    fresh: signals recorded for the first time this run (for Telegram / exec relay).
    closedExec: records that just closed while carrying exec.placed (for the daily-loss guard). */
-export async function processPair(env, pair, now, fetchSeries, meter, fresh, closedExec, tpCfg) {
+export async function processPair(env, pair, now, fetchSeries, meter, fresh, closedExec, tpCfg, slCfg) {
   const tfMs = TM.TF_MS[pair.tf], key = logKey(pair);
   const old = await env.SUBS.get(key, 'json'); meter.n++;
   const candles = await fetchSeries(pair.sym, pair.tf);   /* meter is counted inside the cron's getSeries */
@@ -76,7 +102,7 @@ export async function processPair(env, pair, now, fetchSeries, meter, fresh, clo
 
   const log = old ? JSON.parse(JSON.stringify(old)) : { sym: pair.sym, tf: pair.tf, since: now, lastT: found.length ? found[found.length - 1].t : 0, signals: [] };
   if (old) for (const z of found) if (z.t > log.lastT) {
-    const rec = Object.assign(record(z), tpCfg ? withTp(z, tpCfg) : {});   // custom ladder replaces the engine's 1R/2R/3R
+    const rec = Object.assign(Object.assign(record(z), slCfg ? withSl(z, candles, slCfg) : {}), tpCfg ? withTp(z, tpCfg) : {});   // custom stop, then the ladder follows from the new R
     log.signals.push(rec); log.lastT = z.t;
     if (fresh) fresh.push(Object.assign({}, rec, { sym: pair.sym, tf: pair.tf }));
   }
@@ -112,12 +138,13 @@ export async function processPair(env, pair, now, fetchSeries, meter, fresh, clo
 export async function runSigLog(env, now, meter, fetchSeries) {
   const w = await getWatch(env); meter.n++;
   const tpCfg = await getTpCfg(env); meter.n++;
+  const slCfg = await getSlCfg(env); meter.n++;
   const fresh = [], closedExec = [];
-  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0, tp: tpCfg, fresh, closedExec };
+  const out = { pairs: w.pairs.length, processed: 0, changed: 0, skipped: 0, tp: tpCfg, sl: slCfg, fresh, closedExec };
   for (const p of w.pairs) {
     if (!due(p.tf, now)) continue;
     if (meter.n + 4 > meter.max) { out.skipped++; continue; }   // keep within the subrequest budget
-    try { if (await processPair(env, p, now, fetchSeries, meter, fresh, closedExec, tpCfg)) out.changed++; out.processed++; }
+    try { if (await processPair(env, p, now, fetchSeries, meter, fresh, closedExec, tpCfg, slCfg)) out.changed++; out.processed++; }
     catch (e) { console.log('siglog ' + p.sym + ' ' + p.tf + ': ' + e.message); }
   }
   return out;
@@ -141,5 +168,5 @@ export async function report(env, now = Date.now()) {
   }
   all.sort((a, b) => a.tX - b.tX);
   recent.sort((a, b) => b.t - a.t);
-  return { now, watch: w, tp: await getTpCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
+  return { now, watch: w, tp: await getTpCfg(env), sl: await getSlCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
 }
