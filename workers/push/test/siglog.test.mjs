@@ -2,7 +2,7 @@
    neither one repaints or peeks at the future. Replays 150 candles one by one through the cron. */
 import { webcrypto as crypto } from 'node:crypto';
 import { handleRequest, runCron } from '../src/index.js';
-import { report, due } from '../src/siglog.js';
+import { report, due, weeklyReport } from '../src/siglog.js';
 import { TM } from '../src/engine.generated.js';
 
 let pass = 0, fail = 0;
@@ -129,6 +129,47 @@ console.log('Report');
   T('report summary matches the closed trades', rep.total && rep.total.n === live.length && Math.abs(rep.total.totalR - live.reduce((a, r) => a + r.r, 0)) < 1e-2);
   T('report lists per-pair figures and recent signals', rep.pairs[0].n === live.length && rep.recent.length > 0 && rep.recent[0].t >= rep.recent.at(-1).t);
   T('verdict is never "positive" on a handful of trades', rep.total.n >= 30 || rep.total.verdict === 'insufficient');
+}
+
+console.log('Quality rows + weekly digest');
+{
+  const rep = await (await call('/siglog', null, 'k', 'GET')).json();
+  T('report carries per-symbol rows with CI and PF', Array.isArray(rep.perSym) && rep.perSym.length === 1 && rep.perSym[0].k === 'BTCUSDT' && Array.isArray(rep.factors[0].ci) && rep.factors[0].ci.length === 2 && ('pf' in rep.factors[0]) && Array.isArray(rep.combos));
+  const env4 = { ...env, SUBS: new KV(), TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' };
+  const now4 = 1730000000000;                          // fixed instant so the ISO week is deterministic
+  const mk = (i, r, f) => ({ t: now4 - 6 * 86400000 + i * 3600000, dir: i % 2 ? 1 : -1, score: 60, strength: 'strong', price: 100, sl: 99, tp1: 101, tp2: 102, tp3: 103, st: 'closed', r, rg: r, reason: r > 0 ? 'tp' : 'sl', bars: 5, tE: now4 - 6 * 86400000 + i * 3600000 + 900000, tX: now4 - 6 * 86400000 + i * 3600000 + 5 * 900000, entry: 100, f });
+  const recs = [mk(0, 1, ['ema+', 'struct+']), mk(1, 1, ['ema+', 'htf+']), mk(2, -1, ['ema+']), mk(3, 1, ['ema+', 'struct+']), mk(4, -1, ['sweep-']), mk(5, 1, ['ema+'])];
+  const seedLog = (e) => Promise.all([
+    e.SUBS.put('w', JSON.stringify({ pairs: [{ sym: 'TESTUSDT', tf: '15m' }], since: now4 - 6 * 86400000 })),
+    e.SUBS.put('l:TESTUSDT:15m', JSON.stringify({ sym: 'TESTUSDT', tf: '15m', since: now4 - 6 * 86400000, lastT: recs.at(-1).t, signals: recs }))
+  ]);
+  await seedLog(env4);
+  const sends = [];
+  const w1 = await weeklyReport(env4, now4, async (txt) => { sends.push(txt); return { ok: true }; });
+  T('digest sends once over 6 closed trades', w1 && w1.sent === true && w1.trades === 6 && sends.length === 1, JSON.stringify(w1));
+  T('digest text carries totals, factors and per-symbol lines', /67%/.test(sends[0]) && /ema\+/.test(sends[0]) && /TESTUSDT/.test(sends[0]) && /PF/.test(sends[0]), sends[0]);
+  const w2 = await weeklyReport(env4, now4 + 60000, async (txt) => { sends.push(txt); return { ok: true }; });
+  T('a second call in the same week is a no-op', w2 === null && sends.length === 1);
+  const env5 = { ...env, SUBS: new KV(), TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' };
+  await env5.SUBS.put('w', JSON.stringify({ pairs: [{ sym: 'TESTUSDT', tf: '15m' }], since: now4 - 6 * 86400000 }));
+  await env5.SUBS.put('l:TESTUSDT:15m', JSON.stringify({ sym: 'TESTUSDT', tf: '15m', since: now4 - 6 * 86400000, lastT: recs[0].t, signals: recs }));
+  let tries = 0;
+  const w3 = await weeklyReport(env5, now4, async () => { tries++; return { ok: false }; });
+  T('a failed send is not marked (retries next minute)', w3 && w3.sent === false && tries === 1 && (await env5.SUBS.get('x:wk')) === null);
+  const w4 = await weeklyReport(env5, now4, async () => ({ ok: true }));
+  T('the retry succeeds and marks the week', w4 && w4.sent === true && (await env5.SUBS.get('x:wk')) != null);
+  const env6 = { ...env, SUBS: new KV(), TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' };
+  await env6.SUBS.put('w', JSON.stringify({ pairs: [], since: now4 }));
+  const w5 = await weeklyReport(env6, now4, async () => ({ ok: true }));
+  T('an empty week is marked without sending', w5 && w5.sent === false && w5.trades === 0 && (await env6.SUBS.get('x:wk')) != null);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url).includes('api.telegram.org') ? new Response(JSON.stringify({ ok: true }), { status: 200 }) : realFetch(url, init));
+  try {
+    const env8 = { ...env, SUBS: new KV(), TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: 'c' };
+    await seedLog(env8);
+    const cronStats = await runCron(env8, now4);
+    T('runCron sends the weekly digest once Telegram is configured', cronStats.weekly && cronStats.weekly.sent === true && cronStats.weekly.trades === 6, JSON.stringify(cronStats.weekly));
+  } finally { globalThis.fetch = realFetch; }
 }
 
 console.log('Efficiency and limits');

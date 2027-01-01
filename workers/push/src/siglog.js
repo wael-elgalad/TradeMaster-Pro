@@ -8,6 +8,7 @@
    KV layout (same namespace as the push subscriptions):
      w                    { pairs:[{sym,tf}], since }
      l:<SYM>:<TF>         { sym, tf, since, lastT, signals:[record] }
+     x:wk                 ISO week the last weekly Telegram digest was sent for
    ============================================================ */
 import { TM } from './engine.generated.js';
 
@@ -163,19 +164,33 @@ export async function runSigLog(env, now, meter, fetchSeries) {
 }
 
 /* quality reports over the CLOSED trades: per factor (which confluence factors
-   actually correlate with wins) and per timeframe. Factors without enough
-   trades are noise — the app shows them with their sample size. */
+   actually correlate with wins), per timeframe, per symbol and per factor
+   combination (2+ factors seen on the same signal). Every row carries the
+   win rate with its Wilson 95% interval and the profit factor (gross wins /
+   gross losses in R, null while no loss happened yet). Factors without enough
+   trades are noise — the interval shows exactly how noisy. */
+const wilson = (w, n) => {
+  if (!n) return [0, 1];
+  const z = 1.959964, p = w / n, d = 1 + (z * z) / n;
+  const c = p + (z * z) / (2 * n), r = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+  return [+((c - r) / d).toFixed(3), +((c + r) / d).toFixed(3)];
+};
 function qualityStats(all) {
-  const fac = {}, tfs = {};
+  const fac = {}, tfs = {}, syms = {}, comb = {};
   for (const r of all) {
     const win = r.r > 0, R = +r.r || 0;
-    for (const k of r.f || []) { const b = fac[k] || (fac[k] = { n: 0, win: 0, sumR: 0 }); b.n++; if (win) b.win++; b.sumR += R; }
-    const t = tfs[r.tf] || (tfs[r.tf] = { n: 0, win: 0, sumR: 0 }); t.n++; if (win) t.win++; t.sumR += R;
+    const fk = [...new Set(r.f || [])].sort();
+    const bump = (m, k) => { const b = m[k] || (m[k] = { n: 0, win: 0, gw: 0, gl: 0, sumR: 0 }); b.n++; if (win) b.win++; b.sumR += R; if (R > 0) b.gw += R; else if (R < 0) b.gl -= R; };
+    for (const k of fk) bump(fac, k);
+    bump(tfs, r.tf); bump(syms, r.sym);
+    if (fk.length > 1) bump(comb, fk.join('+'));
   }
-  const row = ([k, b]) => ({ k, n: b.n, win: b.win, pct: Math.round((100 * b.win) / b.n), sumR: +b.sumR.toFixed(2) });
+  const row = ([k, b]) => ({ k, n: b.n, win: b.win, pct: Math.round((100 * b.win) / b.n), ci: wilson(b.win, b.n), pf: b.gl > 0 ? +(b.gw / b.gl).toFixed(2) : null, sumR: +b.sumR.toFixed(2), avgR: +(b.sumR / b.n).toFixed(2) });
   return {
     factors: Object.entries(fac).map(row).sort((a, b) => b.n - a.n),
-    perTf: Object.entries(tfs).map(row).sort((a, b) => b.n - a.n)
+    perTf: Object.entries(tfs).map(row).sort((a, b) => b.n - a.n),
+    perSym: Object.entries(syms).map(row).sort((a, b) => b.n - a.n),
+    combos: Object.entries(comb).filter(([, b]) => b.n >= 3).map(row).sort((a, b) => b.n - a.n).slice(0, 12)
   };
 }
 
@@ -198,5 +213,57 @@ export async function report(env, now = Date.now()) {
   all.sort((a, b) => a.tX - b.tX);
   recent.sort((a, b) => b.t - a.t);
   const q = qualityStats(all);
-  return { now, watch: w, tp: await getTpCfg(env), sl: await getSlCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, factors: q.factors, perTf: q.perTf, recent: recent.slice(0, 40) };
+  return { now, watch: w, tp: await getTpCfg(env), sl: await getSlCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, factors: q.factors, perTf: q.perTf, perSym: q.perSym, combos: q.combos, recent: recent.slice(0, 40) };
+}
+
+/* ---------------- weekly Telegram digest ----------------
+   Once per ISO week: a report over the closed trades of the trailing
+   7 days — totals (win rate, average R, profit factor) plus the strongest
+   and weakest factors, and the breakdown per timeframe and per symbol.
+   `send` is injected so tests (and the cron) control the transport; the
+   week marker is written ONLY after a successful send, so a Telegram
+   outage just retries the next minute instead of losing the report. */
+const isoWeek = (now) => {
+  const d = new Date(now);
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return t.getUTCFullYear() + '-W' + String(Math.ceil(((t - y0) / 86400000 + 1) / 7)).padStart(2, '0');
+};
+const WDAY = 7 * 86400000;
+const fRow = (r) => '· ' + r.k + ': ' + r.pct + '% (n=' + r.n + ', PF ' + (r.pf == null ? '—' : r.pf) + ')';
+export async function weeklyReport(env, now, send, meter) {
+  const m = meter || { n: 0, max: 1e9 };
+  const wk = isoWeek(now);
+  if ((await env.SUBS.get('x:wk')) === wk) return null;   /* already sent this week */
+  m.n++;
+  const w = await getWatch(env); m.n++;
+  const rows = [];
+  for (const p of w.pairs) {
+    const log = await env.SUBS.get(logKey(p), 'json'); m.n++;
+    if (!log) continue;
+    for (const r of log.signals) if (r.st === 'closed' && r.tX >= now - WDAY) rows.push(Object.assign({}, r, { sym: p.sym, tf: p.tf }));
+  }
+  if (!rows.length) { await env.SUBS.put('x:wk', wk); m.n++; return { sent: false, week: wk, trades: 0 }; }
+  rows.sort((a, b) => a.tX - b.tX);
+  const s = TM.sigstats.summarize(rows);
+  const q = qualityStats(rows);
+  const sgn = (v) => (v >= 0 ? '+' : '');
+  let txt = 'التقرير الأسبوعي — سجل الإشارات (' + wk + ')\n' +
+    'آخر 7 أيام: ' + s.n + ' صفقة مغلقة | رابحة ' + s.wins + ' (' + Math.round(100 * s.winRate) + '%) | متوسط R: ' + sgn(s.avgR) + s.avgR.toFixed(2) + ' | PF: ' + (s.pf == null ? '—' : s.pf) + '\n' +
+    'إجمالي R: ' + sgn(s.totalR) + s.totalR.toFixed(2) + '\n';
+  const strong = q.factors.filter((r) => r.n >= 5);
+  if (strong.length) {
+    const best = [...strong].sort((a, b) => b.pct - a.pct).slice(0, 3);
+    const worst = [...strong].sort((a, b) => a.pct - b.pct).slice(0, 3).filter((r) => r.pct < 50);
+    txt += '\nأقوى العوامل (5 صفقات أو أكثر):\n' + best.map(fRow).join('\n');
+    if (worst.length) txt += '\nأضعف العوامل:\n' + worst.map(fRow).join('\n');
+  }
+  txt += '\nحسب الفريم: ' + q.perTf.map((r) => r.k + ' ' + r.pct + '% (n=' + r.n + ')').join(' | ');
+  txt += '\nحسب الرمز: ' + q.perSym.map((r) => r.k + ' ' + r.pct + '% (n=' + r.n + ')').join(' | ');
+  const r = await send(txt); m.n++;
+  if (!(r && r.ok)) return { sent: false, week: wk, trades: rows.length };
+  await env.SUBS.put('x:wk', wk); m.n++;
+  return { sent: true, week: wk, trades: rows.length };
 }

@@ -10,7 +10,7 @@
      POST /sync          → save subscription + alerts  (X-TM-Key)
      POST /unsubscribe   → delete subscription          (X-TM-Key)
      POST /test          → send a test notification     (X-TM-Key)
-     GET  /siglog        → live signal record + statistics (X-TM-Key)
+     GET  /siglog        → live signal record + statistics (per factor / timeframe / symbol / combo) (X-TM-Key)
      POST /siglog/watch  → choose the pairs to record       (X-TM-Key)
      POST /siglog/config → custom TP ladder in R (r1<r2<r3) / stop-loss ATR multiple (atr)  (X-TM-Key)
      GET  /exec/status   → auto-execution config, day counters, log (X-TM-Key)
@@ -19,13 +19,14 @@
 
    Telegram relay: every fresh confirmed signal is also sent to a
    Telegram chat in a copy-ready format (TELEGRAM_BOT_TOKEN +
-   TELEGRAM_CHAT_ID secrets). If Bybit keys are set AND execution is
-   enabled in /exec/config, the signal is additionally executed on
-   the Bybit DEMO/testnet API — never on live trading.
+   TELEGRAM_CHAT_ID secrets), and once per ISO week a digest of the
+   closed signal record goes to the same chat. If Bybit keys are set
+   AND execution is enabled in /exec/config, the signal is additionally
+   executed on the Bybit DEMO/testnet API — never on live trading.
    ============================================================ */
 import { sendPush, b64u } from './webpush.js';
 import { evaluate, fetchSeries, supported } from './alerts.js';
-import { setWatch, runSigLog, report, setTpCfg, setSlCfg } from './siglog.js';
+import { setWatch, runSigLog, report, weeklyReport, setTpCfg, setSlCfg } from './siglog.js';
 import { executeSignal, bookResult, getCfg, setCfg, testBybit, status as execStatus } from './exec.js';
 import { tgConfigured, sendTelegram, formatSignal, suggestQty } from './telegram.js';
 
@@ -231,6 +232,11 @@ export async function runCron(env, now = Date.now()) {
     stats.siglog = await runSigLog(env, now, meter, (sym, tf) => getSeries(sym, tf, null));
     if (stats.siglog.fresh.length || stats.siglog.closedExec.length) stats.relay = await relay(env, stats.siglog.fresh, stats.siglog.closedExec, now, meter);
   } catch (e) { console.log('siglog: ' + e.message); }
+  /* weekly digest of the closed signal record — once per ISO week, only when
+     Telegram is configured and the subrequest budget still has room */
+  try {
+    if (tgConfigured(env) && meter.n + 20 < meter.max) stats.weekly = await weeklyReport(env, now, (txt) => sendTelegram(env, txt), meter);
+  } catch (e) { console.log('weekly: ' + e.message); }
   stats.subrequests = meter.n;
   return stats;
 }
