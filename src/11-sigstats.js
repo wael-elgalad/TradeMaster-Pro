@@ -25,7 +25,7 @@ TM.sigstats = {
   /* Every confirmed signal over the WHOLE history (the chart itself only keeps the last 900 bars).
      Same loop as TM.signals.computePanel — a test keeps the two identical. */
   signalsFull(panel) {
-    const S = TM.signals, th = S.TH[S.sens], out = [];
+    const S = TM.signals, th = S.thFor(panel.tf), out = [];
     let lastDir = 0, lastI = -999;
     for (let i = 30; i < panel.data.length - 1; i++) {
       const adxV = S._pre(panel).adx.adx[i];
@@ -34,7 +34,9 @@ TM.sigstats = {
       const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
       if (dir === 0) continue;
       if (dir === lastDir && i - lastI < S.MIN_GAP) continue;
-      out.push(S._mkSignal(panel, i, sc, true));
+      const g = S.gate(panel, i, dir);
+      if (!g.ok) continue;
+      out.push(S._mkSignal(panel, i, sc, true, g.watchOnly));
       lastDir = dir; lastI = i;
     }
     return out;
