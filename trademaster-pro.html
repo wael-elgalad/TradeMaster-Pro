@@ -1413,13 +1413,35 @@ setInterval(() => {
   if (Date.now() - WS.lastMsg > 45000) { WS.tries = 0; WS.ensure(true); }
 }, 10000);
 /* returning to the foreground: heal immediately instead of waiting for the
-   next watchdog tick, and give the user's retry budget a fresh start */
+   next watchdog tick, and give the user's retry budget a fresh start.
+   Canvases also come back stale after a mobile suspend (purged bitmaps,
+   dropped rAF frames) — force every panel to re-measure and repaint instead
+   of trusting the old frozen frame. */
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !WS.want.size) return;
   WS.tries = 0;
   const s = WS.sock;
   if (!s || s.readyState >= 2 || Date.now() - WS.lastMsg > 20000) WS.ensure(true);
+  if (TM.charts) TM.charts.each(p => { try { p.resize(); } catch (e) {} });
 });
+/* per-panel staleness healer: when the shared socket is demonstrably receiving
+   messages but a live panel has applied no kline for 75s, that panel's own
+   stream registration is broken (the classic "chart frozen, everything else
+   fine" state) — rebuild its data chain instead of waiting for the user to
+   notice and refresh. Panels in demo mode and sockets that are themselves
+   silent are left alone: the WS watchdog above owns dead-socket healing. */
+setInterval(() => {
+  if (document.hidden || !TM.charts) return;
+  if (!WS.sock || WS.sock.readyState !== 1 || Date.now() - WS.lastMsg > 20000) return;
+  TM.charts.each(p => {
+    if (p.mode !== 'live' || p.srcTag !== 'binance' || !p._klineStream || p.loading || p._healing) return;
+    if (Date.now() - (p._lastApplyAt || 0) > 75000) {
+      p._healing = true;
+      TM.log('No live bars for 75s while the stream is alive — reloading ' + p.symbol + ' ' + p.tf, 'warn');
+      Promise.resolve(TM.data.loadPanel(p)).catch(() => {}).finally(() => { p._healing = false; });
+    }
+  });
+}, 20000);
 
 /* ---------------- central data manager ---------------- */
 TM.tickers = {};   // SYM -> {price, pct, high, low, vol, ts}
@@ -1531,6 +1553,7 @@ TM.data = {
       if (k.s && k.s.toUpperCase && k.s.toUpperCase() !== panel.symbol) return;
       const kk = k.k;
       if (!kk) return;
+      panel._lastApplyAt = Date.now(); /* liveness marker for the staleness healer below */
       const bar = { t: kk.t, o: +kk.o, h: +kk.h, l: +kk.l, c: +kk.c, v: +kk.v };
       /* live base-interval bars must land in the panel's own tf bucket:
          on aggregated TFs (45m ← 15m) merge into the last bucket candle
