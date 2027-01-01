@@ -164,11 +164,15 @@ export function evaluate(a, candles, st, sens) {
       return { hit: false };
     }
     case 'signal': {
-      /* first look only records "now"; afterwards fire once per new confirmed signal */
+      /* first look only records "now"; afterwards fire once per new confirmed signal.
+         Watch-only signals (against the higher timeframe) are recorded but never pushed —
+         seenT still advances past them so they are not re-scanned every minute. */
       if (st.seenT == null) { st.seenT = last.t - 1; st.dirty = true; }
       const fresh = computeSignals(candles, a.sym, a.tf, dg, sens).filter((z) => z.t > st.seenT);
       if (!fresh.length) return { hit: false };
-      const z = fresh[fresh.length - 1];
+      const pushable = fresh.filter((z) => !z.watchOnly);
+      if (!pushable.length) { st.seenT = fresh[fresh.length - 1].t; st.dirty = true; return { hit: false }; }
+      const z = pushable[pushable.length - 1];
       return { hit: true, seenT: z.t, desc: (z.dir === 1 ? 'BUY' : 'SELL') + ' @ ' + fp(z.price, dg) + ' · SL ' + fp(z.sl, dg) + ' · TP1 ' + fp(z.tp1, dg) };
     }
     default: return { hit: false };

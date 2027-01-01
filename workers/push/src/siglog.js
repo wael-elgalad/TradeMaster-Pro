@@ -86,7 +86,19 @@ export async function setWatch(env, pairs, now = Date.now()) {
 export const due = (tf, now) => (now % TM.TF_MS[tf]) < DUE_WINDOW;
 
 const toSignal = (r) => ({ t: r.t, dir: r.dir, sl: r.sl, tp1: r.tp1, tp2: r.tp2, tp3: r.tp3, score: r.score });
-const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strength, price: z.price, sl: z.sl, tp1: z.tp1, tp2: z.tp2, tp3: z.tp3, st: 'pending' });
+
+/* factor fingerprint: a compact per-signal list of which confluence factors
+   were present and on which side ('ema+', 'htf-', …). Kept on every record so
+   the report can later correlate factor presence with trade outcomes — this is
+   what turns the fixed engine weights into measured ones. */
+const FKEY = [['EMA', 'ema'], ['MACD', 'macd'], ['RSI', 'rsi'], ['ADX', 'adx'], ['Structure', 'struct'], ['Volume', 'vol'], ['At support', 'sr'], ['At resistance', 'sr'], ['Price inside active', 'ob'], ['Price inside', 'fvg'], ['Liquidity sweep', 'sweep'], ['HTF', 'htf']];
+const fKeys = (factors) => (Array.isArray(factors) ? factors : []).map((f) => {
+  const txt = String((f && f.txt) || '');
+  const hit = FKEY.find(([p]) => txt.startsWith(p));
+  return (hit ? hit[1] : 'other') + ((f && f.w) >= 0 ? '+' : '-');
+});
+
+const record = (z) => ({ t: z.t, dir: z.dir, score: z.score, strength: z.strength, watchOnly: !!z.watchOnly, f: fKeys(z.factors), price: z.price, sl: z.sl, tp1: z.tp1, tp2: z.tp2, tp3: z.tp3, st: 'pending' });
 
 /* one pair: record new signals, advance the state of the open ones. Returns true when the log changed.
    fresh: signals recorded for the first time this run (for Telegram / exec relay).
@@ -150,6 +162,23 @@ export async function runSigLog(env, now, meter, fetchSeries) {
   return out;
 }
 
+/* quality reports over the CLOSED trades: per factor (which confluence factors
+   actually correlate with wins) and per timeframe. Factors without enough
+   trades are noise — the app shows them with their sample size. */
+function qualityStats(all) {
+  const fac = {}, tfs = {};
+  for (const r of all) {
+    const win = r.r > 0, R = +r.r || 0;
+    for (const k of r.f || []) { const b = fac[k] || (fac[k] = { n: 0, win: 0, sumR: 0 }); b.n++; if (win) b.win++; b.sumR += R; }
+    const t = tfs[r.tf] || (tfs[r.tf] = { n: 0, win: 0, sumR: 0 }); t.n++; if (win) t.win++; t.sumR += R;
+  }
+  const row = ([k, b]) => ({ k, n: b.n, win: b.win, pct: Math.round((100 * b.win) / b.n), sumR: +b.sumR.toFixed(2) });
+  return {
+    factors: Object.entries(fac).map(row).sort((a, b) => b.n - a.n),
+    perTf: Object.entries(tfs).map(row).sort((a, b) => b.n - a.n)
+  };
+}
+
 /* what the app shows */
 export async function report(env, now = Date.now()) {
   const w = await getWatch(env);
@@ -168,5 +197,6 @@ export async function report(env, now = Date.now()) {
   }
   all.sort((a, b) => a.tX - b.tX);
   recent.sort((a, b) => b.t - a.t);
-  return { now, watch: w, tp: await getTpCfg(env), sl: await getSlCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, recent: recent.slice(0, 40) };
+  const q = qualityStats(all);
+  return { now, watch: w, tp: await getTpCfg(env), sl: await getSlCfg(env), pairs, total: all.length ? TM.sigstats.summarize(all) : null, factors: q.factors, perTf: q.perTf, recent: recent.slice(0, 40) };
 }
