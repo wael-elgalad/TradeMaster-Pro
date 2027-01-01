@@ -31,16 +31,26 @@ Object.assign(ChartPanel.prototype, {
       ctx.textAlign = 'center'; ctx.fillText(TM.t('no_data'), W / 2, H / 2);
       return;
     }
-    this.clampView(); this.layout(); this.computeRanges();
-    const rd = this.getRData();
-    const pal = this._chartPal();
-    this._watermark(ctx);
-    this._drawPaneMain(ctx, rd, pal);
-    for (const p of this.panes) if (!p.main) this._drawSub(ctx, p, rd, pal);
-    this._axes(ctx, rd, pal);
-    if (TM.draw) TM.draw.render(this, ctx);
-    this._legend();
-    this._renderOverlay();
+    /* one bad drawing pass (a corrupt drawing, a NaN-heavy indicator) must not
+       kill rendering permanently — catch, log (throttled), keep the loop alive */
+    try {
+      this.clampView(); this.layout(); this.computeRanges();
+      const rd = this.getRData();
+      const pal = this._chartPal();
+      this._watermark(ctx);
+      this._drawPaneMain(ctx, rd, pal);
+      for (const p of this.panes) if (!p.main) this._drawSub(ctx, p, rd, pal);
+      this._axes(ctx, rd, pal);
+      if (TM.draw) TM.draw.render(this, ctx);
+      this._legend();
+      this._renderOverlay();
+    } catch (e) {
+      const now = Date.now();
+      if (!this._lastRenderErr || now - this._lastRenderErr > 1000) {
+        this._lastRenderErr = now;
+        TM.log('render failed (' + this.symbol + ' ' + this.tf + '): ' + e.message, 'warn');
+      }
+    }
   },
 
   _watermark(ctx) {

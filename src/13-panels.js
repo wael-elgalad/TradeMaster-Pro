@@ -74,8 +74,7 @@ TM.charts = {
        fire far more often than frames, and each panel render is a full redraw */
     this._syncPending = t;
     if (this._syncRaf) return;
-    this._syncRaf = requestAnimationFrame(() => {
-      this._syncRaf = 0;
+    const flush = () => {
       const t2 = this._syncPending; this._syncPending = null;
       if (t2 == null) return;
       for (const p of this.panels) {
@@ -84,7 +83,12 @@ TM.charts = {
         p._syncX = j == null ? null : p.xOfI(j);
         p._renderOverlay();
       }
-    });
+    };
+    this._syncRaf = requestAnimationFrame(() => { this._syncRaf = 0; if (this._syncTo) { clearTimeout(this._syncTo); this._syncTo = 0; } flush(); });
+    /* same rAF-death guard as ChartPanel.invalidate(): after a mobile resume
+       the frame callback can be dropped and the sticky id would block every
+       future sync — the wall-clock fallback keeps crosshair sync alive */
+    this._syncTo = setTimeout(() => { this._syncTo = 0; if (this._syncRaf) { this._syncRaf = 0; flush(); } }, 400);
   }
 };
 

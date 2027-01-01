@@ -135,6 +135,14 @@ class ChartPanel {
     this.over = TM.el('canvas', { class: 'cp-over' });
     this.host.appendChild(this.base); this.host.appendChild(this.over);
     this.bctx = this.base.getContext('2d'); this.octx = this.over.getContext('2d');
+    /* mobile OSes can drop a 2D canvas context under memory pressure: every
+       draw call then silently no-ops and the panel shows a frozen frame until
+       reload. preventDefault() asks the browser to restore the context, and on
+       restore we rebuild the DPR transform and repaint from resize(). */
+    for (const cv of [this.base, this.over]) {
+      cv.addEventListener('contextlost', (e) => { e.preventDefault(); TM.log('Canvas context lost (' + this.symbol + ') — waiting for restore', 'warn'); });
+      cv.addEventListener('contextrestored', () => { TM.log('Canvas context restored (' + this.symbol + ')', 'info'); this.resize(); });
+    }
     this.lgMain = TM.el('div', { class: 'lg-main' });
     this.lgRows = TM.el('div', { class: 'lg-row' });
     const lg = TM.el('div', { class: 'cp-legend' }, this.lgMain, this.lgRows);
@@ -169,7 +177,7 @@ class ChartPanel {
   get axB() { return 26; }
 
   /* ---------- lifecycle ---------- */
-  destroy() { this._ro.disconnect(); TM.data.unsubscribePanel(this); this.host.remove(); }
+  destroy() { if (this._rafTo) { clearTimeout(this._rafTo); this._rafTo = 0; } this._ro.disconnect(); TM.data.unsubscribePanel(this); this.host.remove(); }
   resize() {
     const r = this.host.getBoundingClientRect();
     if (r.width < 20 || r.height < 20) return;
@@ -225,7 +233,13 @@ class ChartPanel {
       if (atRight) this.view.start += 1;
     } else return;
     this.rev++;
-    if (closed) { this.recomputeAll(); TM.bus.emit('barclose', this); }
+    if (closed) {
+      /* a throwing indicator/SMC pass must never break the update chain —
+         the invalidate() below has to run so the chart keeps drawing even
+         when a recompute hiccups (otherwise the panel froze on one frame) */
+      try { this.recomputeAll(); TM.bus.emit('barclose', this); }
+      catch (e) { TM.log('bar-close recompute failed (' + this.symbol + '): ' + e.message, 'warn'); }
+    }
     else this._light();
     this.invalidate();
   }
@@ -248,8 +262,10 @@ class ChartPanel {
     const now = Date.now();
     if (now - this._lastLight < 900) return;
     this._lastLight = now;
-    if (TM.ind) TM.ind.recomputePanel(this);
-    if (TM.signals) TM.signals.computePanel(this, false);
+    try {
+      if (TM.ind) TM.ind.recomputePanel(this);
+      if (TM.signals) TM.signals.computePanel(this, false);
+    } catch (e) { TM.log('live recompute failed (' + this.symbol + '): ' + e.message, 'warn'); }
   }
   recomputeAll() {
     this._getRData(true);
@@ -506,7 +522,16 @@ class ChartPanel {
   }
 
   /* ---------- scheduling ---------- */
-  invalidate() { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this.render(); }); }
+  invalidate() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => { this._raf = 0; if (this._rafTo) { clearTimeout(this._rafTo); this._rafTo = 0; } this.render(); });
+    /* rAF can silently stop firing after a mobile background/resume (WebKit
+       bug class): the pending callback is dropped, _raf stays set forever and
+       every future invalidate() early-returns — the chart freezes until a
+       manual reload while sockets and timers keep running. A wall-clock
+       fallback re-arms rendering when the frame never lands within 400ms. */
+    if (!this._rafTo) this._rafTo = setTimeout(() => { this._rafTo = 0; if (this._raf) { this._raf = 0; this.render(); } }, 400);
+  }
 
   /* ---------- helpers for consumers ---------- */
   lastClose() { const d = this.data; return d.length ? d[d.length - 1].c : null; }
