@@ -122,6 +122,13 @@ function trueRange(data) {
 TM.signals = {
   sens: TM.store.get('sigSens', 'med'),
   TH: { low: { sb: 32, b: 14, s: -14, ss: -32 }, med: { sb: 42, b: 20, s: -20, ss: -42 }, high: { sb: 52, b: 30, s: -30, ss: -52 } },
+  /* per-timeframe threshold tuning: low timeframes are noisier, so the bar is
+     higher there. Multiplies the sensitivity thresholds; tf keys not listed → 1. */
+  TH_TUNE: { '1m': 1.35, '3m': 1.3, '5m': 1.25, '15m': 1.15, '30m': 1.08, '45m': 1.05, '1h': 1, '2h': 1, '4h': 1, '1d': 1, '1w': 1, '1M': 1 },
+  thFor(tf) {
+    const t = this.TH[this.sens], m = (this.TH_TUNE && this.TH_TUNE[tf]) || 1;
+    return { sb: Math.round(t.sb * m), b: Math.round(t.b * m), s: Math.round(t.s * m), ss: Math.round(t.ss * m) };
+  },
   setSens(s) { TM.signals.sens = s; TM.store.set('sigSens', s); },
   MIN_GAP: 12,   /* min candles between same-direction signals (was 5 — overtrading) */
   ADX_MIN: 20,   /* quality gate: no signal unless ADX shows a real trend */
@@ -300,6 +307,42 @@ TM.signals = {
     return pre;
   },
 
+  /* direction of the higher timeframe (4× aggregation): +1 bullish, −1 bearish, 0 mixed */
+  htfDirOf(panel, i) {
+    const htf = this._htfCache(panel), hi = htf.at[i];
+    if (!(hi >= 0) || htf.e21[hi] == null || htf.e50[hi] == null) return 0;
+    if (htf.e21[hi] > htf.e50[hi] && htf.d4[hi].c > htf.e21[hi]) return 1;
+    if (htf.e21[hi] < htf.e50[hi] && htf.d4[hi].c < htf.e21[hi]) return -1;
+    return 0;
+  },
+
+  /* Quality gates. A signal must have at least one CORE factor on its side —
+     a structure break (BOS/CHoCH) in the same direction OR a higher timeframe
+     that agrees; a bare score sum is not enough and lets chop through.
+     When the higher timeframe is AGAINST the trade the signal is downgraded to
+     watch-only (shown, pushed with a note, never auto-executed).
+     There must also be room to run: the nearest OPPOSING S/R cluster has to be
+     ≥ GATE_RR × R away, otherwise the first target has no space to fill. */
+  GATE_RR: 1.5,
+  gate(panel, i, dir) {
+    const cx = this._ctx(panel)[i] || {};
+    const htf = this.htfDirOf(panel, i), structDir = cx.ev ? cx.ev.dir : 0;
+    if (htf !== dir && structDir !== dir) return { ok: false, why: 'no core confluence (structure & HTF both missing)' };
+    const d = panel.data, k = d[i];
+    const atrV = this._pre(panel).atr[i] || (k.h - k.l) || 1;
+    const sl = dir === 1 ? Math.min(k.l, k.c - 1.2 * atrV) : Math.max(k.h, k.c + 1.2 * atrV);
+    const R = Math.abs(k.c - sl) || atrV;
+    if (cx.srs && cx.srs.length) {
+      let near = Infinity;
+      for (const sr of cx.srs) {
+        const dist = dir === 1 ? sr.p - k.c : k.c - sr.p;
+        if (dist > 0 && dist < near) near = dist;
+      }
+      if (near < R * this.GATE_RR) return { ok: false, why: 'no room to target: opposing S/R at ' + (near / R).toFixed(2) + 'R < ' + this.GATE_RR + 'R' };
+    }
+    return { ok: true, watchOnly: htf === -dir };
+  },
+
   scoreAt(panel, i) {
     const d = panel.data, p = this._pre(panel), cx = this._ctx(panel)[i];
     const k = d[i], c = k.c;
@@ -388,19 +431,19 @@ TM.signals = {
     return { score, factors };
   },
 
-  _mkSignal(panel, i, sc, confirmed) {
+  _mkSignal(panel, i, sc, confirmed, watchOnly) {
     const d = panel.data, k = d[i];
     const atrV = (this._pre(panel).atr[i]) || (k.h - k.l) || k.c * 0.01;
     const dir = sc.score > 0 ? 1 : -1;
     const sl = dir === 1 ? Math.min(k.l, k.c - 1.2 * atrV) : Math.max(k.h, k.c + 1.2 * atrV);
     const R = Math.abs(k.c - sl) || atrV;
-    const th = this.TH[this.sens];
+    const th = this.thFor(panel.tf);
     const label = sc.score >= th.sb ? 'sig_strong_buy' : sc.score >= th.b ? 'sig_buy' : sc.score <= th.ss ? 'sig_strong_sell' : 'sig_sell';
     return {
       id: TM.uid(), t: k.t, i, sym: panel.symbol, tf: panel.tf, dir, score: sc.score, strength: label,
       price: k.c, sl: +sl.toFixed(panel.meta.digits),
       tp1: +(k.c + dir * R).toFixed(panel.meta.digits), tp2: +(k.c + dir * 2 * R).toFixed(panel.meta.digits), tp3: +(k.c + dir * 3 * R).toFixed(panel.meta.digits),
-      rr: 2.0, atr: atrV, confirmed, factors: sc.factors,
+      rr: 2.0, atr: atrV, confirmed, watchOnly: !!watchOnly, factors: sc.factors,
       invalidation: dir === 1 ? 'Close below ' + TM.fmt.price(sl, panel.meta.digits) + ' or opposite CHoCH'
         : 'Close above ' + TM.fmt.price(sl, panel.meta.digits) + ' or opposite CHoCH'
     };
@@ -408,7 +451,7 @@ TM.signals = {
 
   computePanel(panel, confirmedPhase) {
     if (!panel.data || panel.data.length < 60 || PRICE_TYPES.includes(panel.type)) { panel.signals = []; panel.liveSignal = null; return; }
-    const th = this.TH[this.sens];
+    const th = this.thFor(panel.tf);
     if (confirmedPhase) {
       const out = [];
       let lastDir = 0, lastI = -999;
@@ -420,7 +463,9 @@ TM.signals = {
         const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
         if (dir === 0) continue;
         if (dir === lastDir && i - lastI < this.MIN_GAP) continue;
-        out.push(this._mkSignal(panel, i, sc, true));
+        const g = this.gate(panel, i, dir);
+        if (!g.ok) continue;
+        out.push(this._mkSignal(panel, i, sc, true, g.watchOnly));
         lastDir = dir; lastI = i;
       }
       panel.signals = out.slice(-120);
@@ -431,13 +476,14 @@ TM.signals = {
     const sc = this.scoreAt(panel, last);
     const dir = adxV >= this.ADX_MIN ? (sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0) : 0;
     const prevLive = panel.liveSignal;
-    if (dir === 0) panel.liveSignal = null;
+    const g = dir === 0 ? null : this.gate(panel, last, dir);
+    if (dir === 0 || !(g && g.ok)) panel.liveSignal = null;
     else if (!prevLive || prevLive.dir !== dir || panel.data[last].t !== prevLive.t) {
-      const sig = this._mkSignal(panel, last, sc, false);
+      const sig = this._mkSignal(panel, last, sc, false, g.watchOnly);
       const lastConf = panel.signals[panel.signals.length - 1];
       if (!(lastConf && lastConf.dir === sig.dir && lastConf.t === sig.t)) panel.liveSignal = sig;
     } else {
-      prevLive.score = sc.score; prevLive.factors = sc.factors;
+      prevLive.score = sc.score; prevLive.factors = sc.factors; prevLive.watchOnly = g.watchOnly;
     }
     if (!panel.silent) TM.bus.emit('signals', panel);
   },
@@ -457,7 +503,7 @@ TM.sigstats = {
   /* Every confirmed signal over the WHOLE history (the chart itself only keeps the last 900 bars).
      Same loop as TM.signals.computePanel — a test keeps the two identical. */
   signalsFull(panel) {
-    const S = TM.signals, th = S.TH[S.sens], out = [];
+    const S = TM.signals, th = S.thFor(panel.tf), out = [];
     let lastDir = 0, lastI = -999;
     for (let i = 30; i < panel.data.length - 1; i++) {
       const adxV = S._pre(panel).adx.adx[i];
@@ -466,7 +512,9 @@ TM.sigstats = {
       const dir = sc.score >= th.b ? 1 : sc.score <= th.s ? -1 : 0;
       if (dir === 0) continue;
       if (dir === lastDir && i - lastI < S.MIN_GAP) continue;
-      out.push(S._mkSignal(panel, i, sc, true));
+      const g = S.gate(panel, i, dir);
+      if (!g.ok) continue;
+      out.push(S._mkSignal(panel, i, sc, true, g.watchOnly));
       lastDir = dir; lastI = i;
     }
     return out;
