@@ -6722,7 +6722,12 @@ Object.assign(I18N.en, {
   lg_tp_hint: 'Targets are multiples of R (the entry→stop distance) instead of the fixed 1R/2R/3R. Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it. Ascending, 0.2–10.',
   lg_sl: 'Stop loss (×ATR)', lg_sl_saved: 'Stop-loss setting saved',
   lg_sl_hint: 'The stop distance is the wider of the entry candle low/high and ATR × this multiple (engine default 1.2). Applied to every newly recorded signal — Telegram, the live record and auto-execution all use it, and the TP ladder follows from the new R. Wider stop = fewer stop-outs, smaller position for the same risk %. 0.5–5.',
-  lg_sltp: 'SL / targets'
+  lg_sltp: 'SL / targets',
+  ex_tier: 'Exec tier', ex_tier_strong: 'Strong only', ex_tier_all: 'All signals',
+  ex_cooldown: 'Cooldown after SL (min)', ex_spread: 'Max spread (% of SL distance)',
+  lg_factors: 'Factor quality (out-of-sample)', lg_perTf: 'Per timeframe', lg_tf: 'Timeframe',
+  lg_factor: 'Factor', lg_n: 'trades', lg_winpct: 'Win %', lg_sumr: 'Σ R',
+  lg_watchonly: 'watch only'
 });
 Object.assign(I18N.ar, {
   lg_copy: 'نسخ', lg_copied: 'تم نسخ الأمر — الصقه في تطبيق التداول', lg_order: 'الأمر',
@@ -6742,7 +6747,12 @@ Object.assign(I18N.ar, {
   lg_tp_hint: 'الأهداف بتتحدد كمضاعفات من R (المسافة بين الدخول والستوب) بدل الثابت 1R/2R/3R. بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها. تصاعدية، من 0.2 لـ 10.',
   lg_sl: 'الاستوب لوس (×ATR)', lg_sl_saved: 'تم حفظ إعدادات الاستوب',
   lg_sl_hint: 'مسافة الستوب بتتحدد بالأوسع بين قاع/سقف شمعة الدخول و ATR × المضاعف ده (افتراضي المحرك 1.2). بتتطبق على كل إشارة جديدة — تليجرام والسجل المباشر والتنفيذ الآلي كلهم بيستخدموها، وسلم الأهداف بيتحسب من الستوب الجديد تلقائيًا. ستوب أوسع = خروج أقل من السوق وحجم أصغر لنفس نسبة المخاطرة. من 0.5 لـ 5.',
-  lg_sltp: 'ستوب / أهداف'
+  lg_sltp: 'ستوب / أهداف',
+  ex_tier: 'مستوى التنفيذ', ex_tier_strong: 'القوية فقط', ex_tier_all: 'كل الإشارات',
+  ex_cooldown: 'تجميد بعد استوب (دقائق)', ex_spread: 'أقصى سبريد (% من مسافة الستوب)',
+  lg_factors: 'جودة العوامل (خارج العينة)', lg_perTf: 'حسب الفريم', lg_tf: 'الفريم',
+  lg_factor: 'العامل', lg_n: 'صفقات', lg_winpct: 'نسبة النجاح %', lg_sumr: 'مجموع R',
+  lg_watchonly: 'متابعة فقط'
 });
 
 TM.ui.siglog = {
@@ -6861,6 +6871,16 @@ TM.ui.siglog = {
         TM.el('td', { text: p.sym + ' ' + p.tf }), TM.el('td', { class: 'num', text: p.waiting ? TM.t('lg_waiting') : p.n }),
         TM.el('td', { class: 'num', text: p.summary ? S.fP(p.summary.winRate) : '—' }), TM.el('td', { class: 'num ' + (p.summary ? S.cls(p.summary.avgR) : ''), text: p.summary ? S.fR(p.summary.avgR) : '—' }),
         TM.el('td', { class: 'num', text: p.open || 0 }), TM.el('td', { class: 'num', text: p.pending || 0 })))))));
+    if (d.factors && d.factors.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_factors') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:200px' }, TM.el('table', { class: 'tbl' },
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('lg_factor'), TM.t('lg_n'), TM.t('lg_winpct'), TM.t('lg_sumr')].map(h => TM.el('th', { text: h })))),
+      TM.el('tbody', {}, d.factors.map(f => TM.el('tr', {},
+        TM.el('td', { text: f.k }), TM.el('td', { class: 'num', text: f.n }),
+        TM.el('td', { class: 'num', text: f.pct + '%' }), TM.el('td', { class: 'num ' + S.cls(f.sumR), text: S.fR(f.sumR) })))))));
+    if (d.perTf && d.perTf.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_perTf') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:160px' }, TM.el('table', { class: 'tbl' },
+      TM.el('thead', {}, TM.el('tr', {}, [TM.t('lg_tf'), TM.t('lg_n'), TM.t('lg_winpct'), TM.t('lg_sumr')].map(h => TM.el('th', { text: h })))),
+      TM.el('tbody', {}, d.perTf.map(f => TM.el('tr', {},
+        TM.el('td', { text: f.k }), TM.el('td', { class: 'num', text: f.n }),
+        TM.el('td', { class: 'num', text: f.pct + '%' }), TM.el('td', { class: 'num ' + S.cls(f.sumR), text: S.fR(f.sumR) })))))));
     if (d.recent.length) out.append(TM.el('div', { class: 'sec-h', text: TM.t('lg_recent') }), TM.el('div', { class: 'tbl-scroll', style: 'max-height:240px' }, TM.el('table', { class: 'tbl' },
       TM.el('thead', {}, TM.el('tr', {}, [TM.t('sg_pair'), 'Time', TM.t('side'), TM.t('sg_score'), 'R', TM.t('lg_sltp'), TM.t('sg_reason'), '', TM.t('lg_copy')].map(h => TM.el('th', { text: h })))),
       TM.el('tbody', {}, d.recent.map(r => TM.el('tr', {},
@@ -6868,7 +6888,7 @@ TM.ui.siglog = {
         TM.el('td', { class: 'num', text: r.score }), TM.el('td', { class: 'num ' + (r.r != null ? S.cls(r.r) : ''), text: r.r != null ? S.fR(r.r) : '' }),
         TM.el('td', { class: 'hint', text: this.sltp(r) }),
         TM.el('td', { text: r.reason || '' }),
-        TM.el('td', { class: 'hint', text: TM.t('lg_' + r.st) }),
+        TM.el('td', { class: 'hint', text: r.watchOnly ? TM.t('lg_watchonly') : TM.t('lg_' + r.st) }),
         TM.el('td', {}, TM.el('button', { class: 'btn ghost sm', text: TM.t('lg_copy'), onclick: () => this.copyTxt(this.orderText(r)) }))))))));
     if (ex) {
       const exBox = TM.el('div', {});
@@ -6899,22 +6919,26 @@ TM.ui.siglog = {
     const base = 'height:28px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:0 6px;color:var(--text);';
     const num = (id, val, w, step) => TM.el('input', { id, type: 'number', value: val, step: step || 'any', style: base + 'width:' + w + 'px' });
     const mode = TM.el('select', { id: 'ex-mode', style: base + 'width:110px' }, [['demo', 'Demo'], ['testnet', 'Testnet']].map(([v, t]) => TM.el('option', { value: v, text: t, selected: c.mode === v })));
+    const tier = TM.el('select', { id: 'ex-tier', style: base + 'width:120px' }, [[TM.t('ex_tier_strong'), 'strong'], [TM.t('ex_tier_all'), 'all']].map(([t, v]) => TM.el('option', { value: v, text: t, selected: (c.execTier || 'strong') === v })));
     const en = TM.el('input', { id: 'ex-enabled', type: 'checkbox', style: 'width:16px;height:16px;accent-color:var(--up,#26a69a)' });
     en.checked = !!c.enabled;
     const tp = c.tpSplit.map(x => Math.round(x * 100));
     const row = TM.el('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;width:100%' },
       lab(TM.t('ex_mode'), mode),
+      lab(TM.t('ex_tier'), tier),
       lab(TM.t('ex_risk'), num('ex-risk', c.riskPct, 60, '0.1')),
       lab(TM.t('ex_equity'), num('ex-equity', c.equityUsd, 80, '10')),
       lab(TM.t('ex_notional'), num('ex-notional', c.maxNotionalUsd, 80, '5')),
       lab(TM.t('ex_maxtrades'), num('ex-maxtrades', c.maxTrades, 50, '1')),
       lab(TM.t('ex_minscore'), num('ex-minscore', c.minScore, 50, '1')),
+      lab(TM.t('ex_cooldown'), num('ex-cooldown', c.cooldownMin == null ? 60 : c.cooldownMin, 50, '5')),
+      lab(TM.t('ex_spread'), num('ex-spread', c.maxSpreadPct == null ? 2 : c.maxSpreadPct, 50, '0.5')),
       lab(TM.t('ex_maxloss'), num('ex-maxloss', c.maxDailyLossR, 60, '0.1')),
       lab(TM.t('ex_tpsplit'), TM.el('div', { style: 'display:flex;gap:4px' }, [num('ex-tp1', tp[0], 44, '5'), num('ex-tp2', tp[1], 44, '5'), num('ex-tp3', tp[2], 44, '5')])),
       lab(TM.t('ex_enabled'), en));
     const save = TM.el('button', { class: 'btn primary sm', text: TM.t('ex_save'), onclick: async () => {
       const v = (id) => +TM.$('#' + id).value;
-      const body = { enabled: TM.$('#ex-enabled').checked, mode: TM.$('#ex-mode').value, riskPct: v('ex-risk'), equityUsd: v('ex-equity'), maxNotionalUsd: v('ex-notional'), maxTrades: Math.round(v('ex-maxtrades')), minScore: v('ex-minscore'), maxDailyLossR: v('ex-maxloss'), tpSplit: [v('ex-tp1') / 100, v('ex-tp2') / 100, v('ex-tp3') / 100] };
+      const body = { enabled: TM.$('#ex-enabled').checked, mode: TM.$('#ex-mode').value, execTier: TM.$('#ex-tier').value, riskPct: v('ex-risk'), equityUsd: v('ex-equity'), maxNotionalUsd: v('ex-notional'), maxTrades: Math.round(v('ex-maxtrades')), minScore: v('ex-minscore'), cooldownMin: Math.round(v('ex-cooldown')), maxSpreadPct: v('ex-spread'), maxDailyLossR: v('ex-maxloss'), tpSplit: [v('ex-tp1') / 100, v('ex-tp2') / 100, v('ex-tp3') / 100] };
       try { await this.api('/exec/config', body); TM.toast(TM.t('ex_saved'), 'ok'); this.execSection(box, await this.api('/exec/status')); }
       catch (e) { TM.toast(e.message || TM.t('ex_bad'), 'err', 6000); }
     } });
