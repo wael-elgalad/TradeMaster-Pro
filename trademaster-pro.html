@@ -1359,7 +1359,7 @@ TM.ECB_TF = { '1d': 1, '1w': 1, '1M': 1 };
    (backoff capped at 15s), a watchdog force-heals a socket gone silent, and
    coming back to the foreground re-checks the connection instantly. */
 const WS = {
-  sock: null, want: new Map(), handlers: new Map(), tries: 0, alive: false, lastMsg: 0,
+  sock: null, want: new Map(), handlers: new Map(), tries: 0, alive: false, lastMsg: 0, connectAt: 0,
   ensure(force) {
     const spec = Array.from(WS.want.keys()).sort().join('/');
     if (WS.sock && WS.sock._spec === spec && !force) return;
@@ -1369,7 +1369,7 @@ const WS = {
     try { s = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + spec); } catch (e) { WS.alive = false; return; }
     s._spec = spec;
     WS.sock = s;
-    WS.lastMsg = Date.now();
+    WS.lastMsg = Date.now(); WS.connectAt = Date.now();   /* CONNECTING-stuck detection (watchdog below) */
     s.onopen = () => { WS.tries = 0; WS.alive = true; WS.lastMsg = Date.now(); TM.bus.emit('wsState', true); };
     s.onmessage = (ev) => {
       WS.lastMsg = Date.now();
@@ -1409,7 +1409,12 @@ setInterval(() => {
   if (!WS.want.size || document.hidden) return;
   const s = WS.sock;
   if (!s || s.readyState === 3) { WS.ensure(true); return; }
-  if (s.readyState !== 1) return; /* connecting / closing — let it finish */
+  /* a handshake swallowed by a proxy / network switch stays in CONNECTING
+     forever with NO open, close or error event — the old watchdog exempted
+     that state ("connecting — let it finish") for good, which was one of the
+     roots of "the chart freezes until I reload". Give it 20s, then rebuild. */
+  if (s.readyState === 0) { if (Date.now() - (WS.connectAt || 0) > 20000) { WS.tries = 0; WS.ensure(true); } return; }
+  if (s.readyState !== 1) return; /* closing — let it finish */
   if (Date.now() - WS.lastMsg > 45000) { WS.tries = 0; WS.ensure(true); }
 }, 10000);
 /* returning to the foreground: heal immediately instead of waiting for the
@@ -1428,13 +1433,24 @@ document.addEventListener('visibilitychange', () => {
    messages but a live panel has applied no kline for 75s, that panel's own
    stream registration is broken (the classic "chart frozen, everything else
    fine" state) — rebuild its data chain instead of waiting for the user to
-   notice and refresh. Panels in demo mode and sockets that are themselves
-   silent are left alone: the WS watchdog above owns dead-socket healing. */
+   notice and refresh. Also recovers a loadPanel stuck past 60s (loading
+   forever skips every other healer — the worst kind of freeze).
+   Panels in demo mode and sockets that are themselves silent are left alone:
+   the WS watchdog above owns dead-socket healing. */
 setInterval(() => {
   if (document.hidden || !TM.charts) return;
-  if (!WS.sock || WS.sock.readyState !== 1 || Date.now() - WS.lastMsg > 20000) return;
   TM.charts.each(p => {
-    if (p.mode !== 'live' || p.srcTag !== 'binance' || !p._klineStream || p.loading || p._healing) return;
+    if (p._healing) return;
+    /* stuck loader: fetches abort at 9s, so loading for a minute means
+       something else hung — a fresh loadPanel is the only way out */
+    if (p.loading && p._loadAt && Date.now() - p._loadAt > 60000 && p.mode !== 'demo') {
+      p._healing = true;
+      TM.log('Data load stuck for 60s — reloading ' + p.symbol + ' ' + p.tf, 'warn');
+      Promise.resolve(TM.data.loadPanel(p)).catch(() => {}).finally(() => { p._healing = false; });
+      return;
+    }
+    if (p.mode !== 'live' || p.srcTag !== 'binance' || !p._klineStream || p.loading) return;
+    if (!WS.sock || WS.sock.readyState !== 1 || Date.now() - WS.lastMsg > 20000) return;
     if (Date.now() - (p._lastApplyAt || 0) > 75000) {
       p._healing = true;
       TM.log('No live bars for 75s while the stream is alive — reloading ' + p.symbol + ' ' + p.tf, 'warn');
@@ -1442,6 +1458,24 @@ setInterval(() => {
     }
   });
 }, 20000);
+
+/* last-resort healer: 5 minutes without a single applied kline on a visible,
+   online page means every narrower guard above failed to notice (WS stuck in
+   a state it never reports, a half-dead panel nobody caught). Reload the
+   panel's whole chain — REST snapshot + fresh stream registration. This is
+   the state that used to require the manual reload button. */
+setInterval(() => {
+  if (document.hidden || !TM.charts || navigator.onLine === false) return;
+  TM.charts.each(p => {
+    if (p.mode !== 'live' || p.srcTag !== 'binance' || !p._klineStream || p.loading || p._healing) return;
+    if (Date.now() - (p._lastApplyAt || 0) > 300000) {
+      p._healing = true;
+      TM.log('Live bars stuck for 5 min — full reload of ' + p.symbol + ' ' + p.tf, 'warn');
+      WS.tries = 0; WS.ensure(true);
+      Promise.resolve(TM.data.loadPanel(p)).catch(() => {}).finally(() => { p._healing = false; });
+    }
+  });
+}, 60000);
 
 /* ---------------- central data manager ---------------- */
 TM.tickers = {};   // SYM -> {price, pct, high, low, vol, ts}
@@ -1491,7 +1525,7 @@ TM.data = {
        stream + poll timer, otherwise stale pollers and kline handlers stack
        up and slowly choke the app (the "chart hangs after a while" bug) */
     this.unsubscribePanel(panel);
-    panel.loading = true; panel.render();
+    panel.loading = true; panel._loadAt = Date.now(); panel.render();
     panel._bb = null; /* last raw base-interval bar cache (WS bucket merge) */
     const meta = SYM_MAP[panel.symbol] || SYMBOLS[0];
     const tf = panel.tf;
@@ -1533,6 +1567,7 @@ TM.data = {
     if (!candles) { candles = genDemo(meta, tf, 1200); mode = 'demo'; srcTag = 'demo'; }
     this._seriesCache.set(key, { candles, mode, srcTag, ts: Date.now() });
     panel.loading = false;
+    panel._lastApplyAt = Date.now();   /* fresh load = fresh grace period for the staleness healer */
     panel.setSeries(candles, mode);
     panel.srcTag = srcTag;
     if (mode === 'live') {
@@ -2032,7 +2067,7 @@ class ChartPanel {
       try { this.recomputeAll(); TM.bus.emit('barclose', this); }
       catch (e) { TM.log('bar-close recompute failed (' + this.symbol + '): ' + e.message, 'warn'); }
     }
-    else this._light();
+    else { try { this._light(); } catch (e) {} }   /* a light-update hiccup must not skip the invalidate() below (frozen frame) */
     this.invalidate();
   }
   applyTick(price) {
