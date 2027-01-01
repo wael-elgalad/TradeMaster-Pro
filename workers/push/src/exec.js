@@ -18,6 +18,10 @@
    - per-day entry cap, per-trade notional cap, min-score filter,
      and a daily realized-loss cap in R that trips an automatic
      kill switch (config.enabled = false + a Telegram note);
+   - quality gates: only strong-tier signals auto-execute by default,
+     a cooldown after a stop-out keeps a pair frozen for a while,
+     and a wide bid/ask spread vs the SL distance skips the entry;
+   - watch-only signals (against the higher timeframe) never execute;
    - every decision (place / reject / skip / killswitch) is appended
      to an execution log in KV ('x:log').
    See README-EXEC-AR.md for setup.
@@ -34,7 +38,10 @@ export const DEFAULT_CFG = {
   equityUsd: 1000,           // demo account size used for sizing
   maxNotionalUsd: 500,       // hard cap on one trade's position value
   maxTrades: 3,              // max entries per UTC day
-  minScore: 0,               // skip signals weaker than this
+  minScore: 0,               // skip signals weaker than this (score points, 0..100)
+  execTier: 'strong',        // 'strong' → only sig_strong_buy/sig_strong_sell auto-execute; 'all' → every recorded signal
+  cooldownMin: 60,           // after an SL on a pair, no new entry on it for this many minutes (0 = off)
+  maxSpreadPct: 2,           // skip entry when the bid/ask spread exceeds this % of the SL distance (0 = off)
   maxDailyLossR: -3,         // realized R total that trips the automatic kill switch
   tpSplit: [0.4, 0.3, 0.3]   // position share closed at TP1 / TP2 / TP3
 };
@@ -63,7 +70,10 @@ export async function setCfg(env, patch) {
   if (!(c.equityUsd >= 10 && c.equityUsd <= 1e9)) return bad('equityUsd must be 10..1000000000');
   if (!(c.maxNotionalUsd >= 5 && c.maxNotionalUsd <= 100000)) return bad('maxNotionalUsd must be 5..100000');
   if (!(Number.isInteger(c.maxTrades) && c.maxTrades >= 1 && c.maxTrades <= 20)) return bad('maxTrades must be an integer 1..20');
-  if (!(c.minScore >= 0 && c.minScore <= 10)) return bad('minScore must be 0..10');
+  if (!(c.minScore >= 0 && c.minScore <= 100)) return bad('minScore must be 0..100 score points');
+  if (c.execTier !== 'strong' && c.execTier !== 'all') return bad("execTier must be 'strong' or 'all'");
+  if (!(Number.isInteger(c.cooldownMin) && c.cooldownMin >= 0 && c.cooldownMin <= 1440)) return bad('cooldownMin must be an integer 0..1440 minutes');
+  if (!(c.maxSpreadPct >= 0 && c.maxSpreadPct <= 10)) return bad('maxSpreadPct must be 0..10 (% of the SL distance, 0 = off)');
   if (!(c.maxDailyLossR <= -0.1 && c.maxDailyLossR >= -50)) return bad('maxDailyLossR must be between -50 and -0.1');
   if (!Array.isArray(c.tpSplit) || c.tpSplit.length !== 3 || c.tpSplit.some((x) => !(+x >= 0 && +x <= 1)) ||
     Math.abs(c.tpSplit[0] + c.tpSplit[1] + c.tpSplit[2] - 1) > 0.01) return bad('tpSplit must be 3 fractions that add up to 1');
@@ -160,6 +170,16 @@ export function qtyFor(cfg, inst, price, sl) {
 const fmtQty = (q, step) => q.toFixed(Math.max(0, (String(step).split('.')[1] || '').length));
 const fmtPx = (p, tick) => (+p).toFixed(Math.min(8, Math.max(0, (String(tick).split('.')[1] || '').length)));
 
+/* bid/ask spread from the public tickers endpoint, null when unavailable */
+async function spreadOf(env, cfg, sym, meter) {
+  const r = await bybit(env, cfg, meter, 'GET', '/v5/market/tickers?category=linear&symbol=' + sym, null);
+  const t = r.retCode === 0 && r.result && r.result.list && r.result.list[0];
+  if (!t) return null;
+  const bid = +t.bid1Price, ask = +t.ask1Price;
+  if (!(bid > 0) || !(ask >= bid)) return null;
+  return ask - bid;
+}
+
 /* ---------------- the entry point the cron calls ---------------- */
 export async function executeSignal(env, rec, meter, now = Date.now()) {
   const sym = rec.sym, tf = rec.tf, link = 'TM' + rec.t;
@@ -170,12 +190,27 @@ export async function executeSignal(env, rec, meter, now = Date.now()) {
 
   if (!env.BYBIT_API_KEY || !env.BYBIT_API_SECRET) return skip('Bybit API keys are not set');
   if (!isCryptoPerp(sym)) return skip('not a USDT/USDC perpetual');
+  if (rec.watchOnly) return skip('watch-only signal (against the higher timeframe) — not auto-executed');
   if (!(Math.abs(rec.score) >= cfg.minScore)) return skip('score ' + rec.score + ' < minScore ' + cfg.minScore);
+  if (cfg.execTier === 'strong' && !/strong/i.test(String(rec.strength || ''))) return skip('tier ' + (rec.strength || 'n/a') + ' < execTier strong');
   if (rec.exec && rec.exec.placed) return skip('already executed', 'dup');
   if (!(rec.price > 0) || !(rec.sl > 0) || rec.price === rec.sl) return skip('bad entry/stop levels');
 
   const plog = await env.SUBS.get('l:' + sym + ':' + tf, 'json');
   if (plog && plog.signals.some((x) => x.t !== rec.t && x.st === 'open' && x.exec && x.exec.placed)) return skip('one auto position per pair');
+
+  /* cooldown after a stop-out on this pair: give the market time to prove a
+     new leg instead of re-entering into the same hostile conditions */
+  if (cfg.cooldownMin > 0 && plog && Array.isArray(plog.signals)) {
+    for (let i = plog.signals.length - 1; i >= 0; i--) {
+      const x = plog.signals[i];
+      if (x.st === 'closed' && x.reason === 'sl' && x.tX) {
+        const mins = (now - x.tX) / 60000;
+        if (mins < cfg.cooldownMin) return skip('cooldown: SL hit ' + Math.round(mins) + ' min ago < ' + cfg.cooldownMin + ' min');
+        break;                                  // only the most recent SL matters
+      }
+    }
+  }
 
   const { d } = await getDay(env, now);
   if (d.trades >= cfg.maxTrades) return skip('daily entry cap reached (' + d.trades + '/' + cfg.maxTrades + ')');
@@ -183,6 +218,19 @@ export async function executeSignal(env, rec, meter, now = Date.now()) {
   let inst;
   try { inst = await instrument(env, cfg, sym, meter); }
   catch (e) { return skip(e.message); }
+
+  /* spread guard: a wide bid/ask spread eats the R before the trade even starts.
+     Diagnostic fetch — if tickers are unavailable we fail OPEN so a flaky
+     endpoint can never block the stop-loss-carrying entry. */
+  if (cfg.maxSpreadPct > 0) {
+    let sp = null;
+    try { sp = await spreadOf(env, cfg, sym, meter); } catch (e) { sp = null; }
+    if (sp != null) {
+      const dist = Math.abs(rec.price - rec.sl);
+      if (sp > dist * cfg.maxSpreadPct / 100) return skip('spread ' + sp + ' > ' + cfg.maxSpreadPct + '% of SL distance ' + dist);
+    }
+  }
+
   const qty = qtyFor(cfg, inst, rec.price, rec.sl);
   if (!qty) return skip('size below exchange minimum — raise equityUsd/riskPct or lower maxNotionalUsd');
 

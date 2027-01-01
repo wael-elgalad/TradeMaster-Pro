@@ -155,7 +155,7 @@ async function relay(env, fresh, closedExec, now, meter) {
         const r = await sendTelegram(env, formatSignal(rec, rec.sym, rec.tf, suggestQty(cfg, rec))).catch((e) => ({ ok: false, err: e.message }));
         if (r.ok) out.notified++;
       }
-      if (meter.n + 8 < meter.max) {                     // an order needs ~6 subrequests: keep inside the budget
+      if (meter.n + 8 < meter.max && !rec.watchOnly) {    // an order needs ~6 subrequests: keep inside the budget; watch-only signals are never executed
         try { const e = await executeSignal(env, rec, meter, now); if (e.placed) out.placed++; }
         catch (err) { console.log('exec ' + rec.sym + ': ' + err.message); }
       }

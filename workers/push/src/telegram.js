@@ -40,6 +40,7 @@ export function formatSignal(r, sym, tf, qty) {
     'الدرجة: ' + r.score + ' — القوة: ' + r.strength + '\n' +
     'الوقت: ' + when(r.t);
   if (qty) t += '\nحجم مقترح: ' + qty;
+  if (r.watchOnly) t += '\n⚠ متابعة فقط — معاكسة لاتجاه الفريم الأعلى، مش هتتنفذ آليًا';
   return t;
 }
 
